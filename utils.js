@@ -33,17 +33,18 @@ class Utils {
   static isTransactionMessage(messageText) {
     if (!messageText) return false;
 
-    // Tiếng Việt: đủ 4 trường (Tiền vào / Tài khoản / Lúc / Nội dung CK)
+    // Tiếng Việt: đủ 4 trường (Tiền vào|Tiền ra / Tài khoản / Lúc / Nội dung CK)
+    // Hỗ trợ cả + (cộng) và - (trừ)
     const vnPatterns = [
-      /Tiền vào:\s*\+[\d,]+\s*đ/i,
+      /(?:Tiền vào|Tiền ra):\s*[+\-−]?\s*[\d,]+\s*đ/i,
       /Tài khoản:\s*\d+\s*tại\s*\w+/i,
       /Lúc:\s*\d{4}-\d{2}-\d{2}\s*\d{2}:\d{2}:\d{2}/i,
       /Nội dung CK:/i,
     ];
 
-    // Tiếng Trung (SMS/ngân hàng): 入款 / 账户 / 时间 / 备注 — hỗ trợ : hoặc ：
+    // Tiếng Trung: 入款 (vào) hoặc 出款 (ra) / 账户 / 时间 / 备注
     const cnPatterns = [
-      /入款[：:\uFF1A]\s*[+＋]?[\d,，．.\uFF0C]+\s*(?:元|块|CNY|￥)?/u,
+      /(?:入款|出款)[：:\uFF1A]\s*[+\-−＋]?\s*[\d,，．.\uFF0C]+\s*(?:元|块|CNY|￥)?/u,
       /账户[：:\uFF1A]\s*[\d\s*＊xXＸ\-\u2010‐]{4,}/u,
       /时间[：:\uFF1A]\s*(?:\d{4}-\d{2}-\d{2}\s+\d{1,2}:\d{2}(?::\d{2})?|\d{4}年\d{1,2}月\d{1,2}日\s*\d{1,2}:\d{2}(?::\d{2})?)/u,
       /备注[：:\uFF1A]/u,
@@ -52,6 +53,26 @@ class Utils {
     const vnOk = vnPatterns.every((p) => p.test(messageText));
     const cnOk = cnPatterns.every((p) => p.test(messageText));
     return vnOk || cnOk;
+  }
+
+  /**
+   * Giao dịch cộng (+) cần /1 reply "1".
+   * Giao dịch trừ (− / Tiền ra / 出款) → không reply.
+   */
+  static isCreditTransactionMessage(messageText) {
+    if (!messageText || !Utils.isTransactionMessage(messageText)) return false;
+
+    // VN: Tiền ra hoặc số âm → trừ
+    if (/Tiền\s*ra\s*:/i.test(messageText)) return false;
+    if (/(?:Tiền vào|Tiền ra):\s*[−\-]\s*[\d,]+\s*đ/i.test(messageText)) return false;
+    if (/Tiền vào:\s*\+/i.test(messageText)) return true;
+
+    // CN: 出款 → trừ; 入款 với dấu − → trừ; còn lại 入款 → cộng
+    if (/出款[：:\uFF1A]/u.test(messageText)) return false;
+    if (/入款[：:\uFF1A]\s*[−\-]/u.test(messageText)) return false;
+    if (/入款[：:\uFF1A]/u.test(messageText)) return true;
+
+    return false;
   }
 
   // Parse command từ tin nhắn (bỏ @BotUsername sau lệnh — Telegram hay gửi /cal@bot on)
@@ -71,6 +92,41 @@ class Utils {
       command,
       args: parts.slice(1),
     };
+  }
+
+  /** Chuẩn hóa user id (BigInt / Long / số) sang chuỗi so sánh */
+  static normalizeUserId(id) {
+    if (id == null) return '';
+    if (typeof id === 'bigint') return id.toString();
+    if (typeof id === 'number') return String(id);
+    if (typeof id === 'object' && id.userId != null) {
+      return Utils.normalizeUserId(id.userId);
+    }
+    if (typeof id === 'object' && typeof id.valueOf === 'function') {
+      try {
+        const v = id.valueOf();
+        if (v !== id) return Utils.normalizeUserId(v);
+      } catch (_e) {
+        /* ignore */
+      }
+    }
+    const t = String(id).trim();
+    return t && !t.startsWith('[object ') ? t : '';
+  }
+
+  /** Chat id từ Message GramJS (supergroup thường là -100…) */
+  static getMessageChatId(message) {
+    if (!message) return '';
+    const raw = message.chatId ?? message.peerId;
+    if (raw == null) return '';
+    if (typeof raw === 'bigint' || typeof raw === 'number') return raw.toString();
+    if (typeof raw === 'string') return raw.trim();
+    if (typeof raw === 'object') {
+      if (raw.channelId != null) return `-100${Utils.normalizeUserId(raw.channelId)}`;
+      if (raw.chatId != null) return `-${Utils.normalizeUserId(raw.chatId)}`;
+    }
+    const t = String(raw).trim();
+    return t && !t.startsWith('[object ') ? t : '';
   }
 
   /** Lấy user ID người gửi (chuỗi) từ tin GramJS — ổn định hơn senderId?.toString() khi senderId là object/Long */
@@ -191,21 +247,28 @@ class Utils {
     return 'mp4';
   }
 
-  // Kiểm tra user match với target (username hoặc user ID)
-  static isTargetUser(sender, targetUser) {
+  // Kiểm tra user match với target (username, user ID, hoặc self/me = tài khoản bot)
+  static isTargetUser(sender, targetUser, botUser = null) {
     if (!sender || !targetUser) return false;
-    
+
+    const target = String(targetUser).trim();
+    const selfAliases = ['self', 'me', '@me'];
+    if (selfAliases.includes(target.toLowerCase())) {
+      if (!botUser) return false;
+      return Utils.normalizeUserId(sender.id) === Utils.normalizeUserId(botUser.id);
+    }
+
     // Kiểm tra username
-    if (targetUser.startsWith('@')) {
-      const username = targetUser.slice(1); // Remove @
+    if (target.startsWith('@')) {
+      const username = target.slice(1);
       return sender.username && sender.username.toLowerCase() === username.toLowerCase();
     }
-    
+
     // Kiểm tra user ID
-    if (targetUser.match(/^\d+$/)) {
-      return sender.id && sender.id.toString() === targetUser;
+    if (target.match(/^\d+$/)) {
+      return Utils.normalizeUserId(sender.id) === target;
     }
-    
+
     return false;
   }
 
@@ -268,19 +331,29 @@ class Utils {
     return { success: false, message: 'Không tìm thấy rule này!' };
   }
 
-  // Tìm forward rule phù hợp
+  // Tìm forward rule phù hợp; cùng nhóm nguồn + trigger thì rule tạo sau được ưu tiên
   static findForwardRule(settings, sourceGroupId, trigger) {
     if (!settings.forwardRules) {
       return null;
     }
 
     const normalizedTrigger = Utils.normalizeTrigger(trigger);
+    let latest = null;
 
-    return settings.forwardRules.find(rule => 
-      rule.sourceGroupId === sourceGroupId && 
-      rule.trigger === normalizedTrigger && 
-      rule.status === "active"
-    );
+    for (const rule of settings.forwardRules) {
+      if (
+        rule.sourceGroupId !== sourceGroupId ||
+        rule.trigger !== normalizedTrigger ||
+        rule.status !== "active"
+      ) {
+        continue;
+      }
+      if (!latest || (rule.createdTime || '') >= (latest.createdTime || '')) {
+        latest = rule;
+      }
+    }
+
+    return latest;
   }
 
   // Lấy tất cả active forward rules
@@ -366,8 +439,18 @@ class Utils {
     return 'mixed';
   }
 
-  /** Tắt bộ lọc: COPY_POLICY_FILTER=0 hoặc false */
+  /** null: theo env. true/false: lệnh /policy vừa đặt. */
+  static copyPolicyEnabled = null;
+
+  static setCopyPolicyEnabled(enabled) {
+    Utils.copyPolicyEnabled = enabled === true;
+  }
+
+  /** Tắt bộ lọc: /policy off, hoặc COPY_POLICY_FILTER=0 khi chưa có lệnh. */
   static isCopyPolicyFilterEnabled() {
+    if (Utils.copyPolicyEnabled === true || Utils.copyPolicyEnabled === false) {
+      return Utils.copyPolicyEnabled;
+    }
     const v = process.env.COPY_POLICY_FILTER;
     return v !== '0' && v !== 'false';
   }
@@ -486,6 +569,99 @@ class Utils {
     const lines = text.split(/\n/);
     const kept = lines.filter((line) => !Utils.lineMatchesCopyPolicyBlacklist(line));
     return kept.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  /** Pic2: bỏ qua reply nếu caption ảnh là "x" hoặc "0" (không phân biệt hoa thường với x) */
+  static shouldSkipPic2DueToCaption(message) {
+    if (!message) return false;
+    const caption = (message.message || message.text || '').trim();
+    if (!caption) return false;
+    const lower = caption.toLowerCase();
+    return lower === 'x' || caption === '0';
+  }
+
+  /** Setforward mirror: reply ở nhóm B đúng chữ 1 / 2 / 3 */
+  static isForwardMirrorConfirmText(text) {
+    if (text == null) return false;
+    const t = String(text).trim();
+    return t === '1' || t === '2' || t === '3';
+  }
+
+  /** Chuẩn hóa user id cho /trigger (số, @user, self/me) → chuỗi lưu settings */
+  static normalizeMirrorTriggerUserRef(userRef, botUser = null) {
+    if (userRef == null) return '';
+    const raw = String(userRef).trim();
+    if (!raw) return '';
+    const lower = raw.toLowerCase();
+    if (lower === 'self' || lower === 'me' || lower === '@me') {
+      return botUser ? Utils.normalizeUserId(botUser.id) : 'self';
+    }
+    if (raw.startsWith('@')) return raw.toLowerCase();
+    return Utils.normalizeUserId(raw) || raw;
+  }
+
+  static getMirrorTriggerUsers(settings, groupId) {
+    if (!settings?.mirrorTriggers || typeof settings.mirrorTriggers !== 'object') {
+      return [];
+    }
+    for (const gid of Utils.getAlternateGroupIds(groupId)) {
+      const list = settings.mirrorTriggers[gid];
+      if (Array.isArray(list)) return list.map(String);
+    }
+    return [];
+  }
+
+  static isMirrorTriggerUser(settings, groupId, userId, botUser = null, sender = null) {
+    const uid = Utils.normalizeUserId(userId);
+    const list = Utils.getMirrorTriggerUsers(settings, groupId);
+    if (!list.length) return false;
+    for (const entry of list) {
+      const e = String(entry).trim();
+      if (!e) continue;
+      if (e.startsWith('@')) {
+        const uname = sender?.username || '';
+        if (uname && uname.toLowerCase() === e.slice(1).toLowerCase()) return true;
+        continue;
+      }
+      if (uid && Utils.normalizeUserId(e) === uid) return true;
+      if ((e === 'self' || e === 'me') && botUser && uid && Utils.normalizeUserId(botUser.id) === uid) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static addMirrorTriggerUser(settings, groupId, userRef, botUser = null) {
+    if (!settings.mirrorTriggers || typeof settings.mirrorTriggers !== 'object') {
+      settings.mirrorTriggers = {};
+    }
+    const gid = String(groupId);
+    const stored = Utils.normalizeMirrorTriggerUserRef(userRef, botUser);
+    if (!stored) return { success: false, message: 'User ID không hợp lệ' };
+    if (!settings.mirrorTriggers[gid]) settings.mirrorTriggers[gid] = [];
+    const list = settings.mirrorTriggers[gid];
+    if (list.some((x) => String(x) === stored)) {
+      return { success: false, message: 'User đã có trong danh sách trigger' };
+    }
+    list.push(stored);
+    return { success: true, userId: stored };
+  }
+
+  static removeMirrorTriggerUser(settings, groupId, userRef, botUser = null) {
+    if (!settings.mirrorTriggers || typeof settings.mirrorTriggers !== 'object') {
+      return { success: false, message: 'Chưa có trigger nào' };
+    }
+    const stored = Utils.normalizeMirrorTriggerUserRef(userRef, botUser);
+    for (const gid of Utils.getAlternateGroupIds(groupId)) {
+      const list = settings.mirrorTriggers[gid];
+      if (!Array.isArray(list)) continue;
+      const idx = list.findIndex((x) => String(x) === stored);
+      if (idx === -1) continue;
+      list.splice(idx, 1);
+      if (list.length === 0) delete settings.mirrorTriggers[gid];
+      return { success: true, userId: stored };
+    }
+    return { success: false, message: 'Không tìm thấy user trong trigger của nhóm này' };
   }
 
   /** Forward giữ nguyên caption gốc — bỏ qua nếu toàn bộ chữ là QC/cờ bạc (đã lọc hết) */
@@ -770,6 +946,388 @@ class Utils {
     return n;
   }
 
+  /** Cùng một nhóm Telegram có thể lưu ID dạng -100… hoặc -… ngắn hơn */
+  static getAlternateGroupIds(groupId) {
+    const id = String(groupId);
+    const alts = new Set([id]);
+    if (id.startsWith('-100') && id.length > 4) {
+      alts.add(`-${id.slice(4)}`);
+    } else if (/^-\d+$/.test(id)) {
+      alts.add(`-100${id.slice(1)}`);
+    }
+    return Array.from(alts);
+  }
+
+  /** Mọi id/@user của một rule pic2: targetUser (rule cũ) + extraTargets (thêm bằng /pic2 add). */
+  static getPic2RuleTargets(rule) {
+    const out = [];
+    const seen = new Set();
+    const push = (t) => {
+      const s = String(t == null ? '' : t).trim();
+      if (!s || seen.has(s.toLowerCase())) return;
+      seen.add(s.toLowerCase());
+      out.push(s);
+    };
+    push(rule?.targetUser);
+    if (Array.isArray(rule?.extraTargets)) rule.extraTargets.forEach(push);
+    return out;
+  }
+
+  static getPic2RulesForGroup(settings, groupId) {
+    if (!settings?.pic2Settings) return [];
+    for (const gid of Utils.getAlternateGroupIds(groupId)) {
+      const raw = settings.pic2Settings[gid];
+      if (!raw) continue;
+      if (Array.isArray(raw)) return raw;
+      if (raw && typeof raw === 'object' && raw.targetUser != null) return [raw];
+    }
+    return [];
+  }
+
+  // ================== BẢNG DANH SÁCH (monospace) ==================
+
+  static escapeHtml(text) {
+    return String(text == null ? '' : text)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  }
+
+  /** Độ rộng hiển thị trong ô monospace (CJK/emoji rộng 2, dấu kết hợp 0). */
+  static displayWidth(text) {
+    let w = 0;
+    for (const ch of String(text == null ? '' : text).normalize('NFC')) {
+      const cp = ch.codePointAt(0);
+      if (cp === 0x200d || cp === 0xfe0f || (cp >= 0x300 && cp <= 0x36f)) continue;
+      const wide =
+        (cp >= 0x1100 && cp <= 0x115f) ||
+        (cp >= 0x2e80 && cp <= 0xa4cf) ||
+        (cp >= 0xac00 && cp <= 0xd7a3) ||
+        (cp >= 0xf900 && cp <= 0xfaff) ||
+        (cp >= 0xfe30 && cp <= 0xfe6f) ||
+        (cp >= 0xff00 && cp <= 0xff60) ||
+        (cp >= 0xffe0 && cp <= 0xffe6) ||
+        (cp >= 0x1f300 && cp <= 0x1faff) ||
+        (cp >= 0x20000 && cp <= 0x3fffd);
+      w += wide ? 2 : 1;
+    }
+    return w;
+  }
+
+  static truncateDisplay(text, max) {
+    const s = String(text == null ? '' : text).normalize('NFC');
+    if (Utils.displayWidth(s) <= max) return s;
+    let out = '';
+    let w = 0;
+    for (const ch of s) {
+      const cw = Utils.displayWidth(ch);
+      if (w + cw > max - 1) break;
+      out += ch;
+      w += cw;
+    }
+    return `${out}…`;
+  }
+
+  static cellLines(cell) {
+    const arr = Array.isArray(cell) ? cell : [cell];
+    const lines = arr
+      .map((v) => String(v == null ? '' : v).replace(/[`\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim());
+    return lines.length ? lines : [''];
+  }
+
+  /**
+   * Bảng monospace căn cột. columns: [{ title, max }], rows: mảng ô (chuỗi hoặc mảng dòng).
+   * Trả về văn bản thuần (chưa bọc <pre>).
+   */
+  static formatTable(columns, rows) {
+    const grid = rows.map((row) =>
+      columns.map((col, i) => Utils.cellLines(row[i]).map((l) => Utils.truncateDisplay(l, col.max || 30)))
+    );
+    const widths = columns.map((col, i) => {
+      let w = Utils.displayWidth(col.title);
+      for (const cells of grid) for (const l of cells[i]) w = Math.max(w, Utils.displayWidth(l));
+      return Math.min(w, col.max || 30);
+    });
+    const pad = (s, w) => s + ' '.repeat(Math.max(0, w - Utils.displayWidth(s)));
+    const fmt = (cells) => cells.map((c, i) => pad(c, widths[i])).join(' | ').trimEnd();
+    const out = [fmt(columns.map((c) => c.title)), widths.map((w) => '-'.repeat(w)).join('-+-')];
+    for (const cells of grid) {
+      const height = Math.max(...cells.map((c) => c.length));
+      for (let i = 0; i < height; i++) out.push(fmt(cells.map((c) => c[i] || '')));
+    }
+    return out.join('\n');
+  }
+
+  /**
+   * Một mục bảng (tiêu đề + bảng) thành các tin HTML <= maxLen, tách theo hàng khi quá dài.
+   * @returns {string[]}
+   */
+  static buildTableMessages({ title, columns, rows, maxLen = 3500 }) {
+    const head = title ? `${Utils.escapeHtml(title)}\n` : '';
+    const render = (subset, first) =>
+      `${first ? head : `${head ? Utils.escapeHtml(`${title} (tiếp)`) + '\n' : ''}`}<pre>${Utils.escapeHtml(
+        Utils.formatTable(columns, subset)
+      )}</pre>`;
+    const messages = [];
+    let chunk = [];
+    for (const row of rows) {
+      const candidate = [...chunk, row];
+      if (chunk.length && render(candidate, !messages.length).length > maxLen) {
+        messages.push(render(chunk, !messages.length));
+        chunk = [row];
+      } else {
+        chunk = candidate;
+      }
+    }
+    if (chunk.length || !messages.length) messages.push(render(chunk, !messages.length));
+    return messages;
+  }
+
+  /** Ghép các khối HTML nhỏ vào cùng tin nhắn khi còn chỗ. */
+  static packHtmlBlocks(blocks, maxLen = 3800) {
+    const out = [];
+    let cur = '';
+    for (const b of blocks) {
+      if (cur && cur.length + b.length + 2 > maxLen) {
+        out.push(cur);
+        cur = b;
+      } else {
+        cur = cur ? `${cur}\n\n${b}` : b;
+      }
+    }
+    if (cur) out.push(cur);
+    return out;
+  }
+
+  // ================== PIC3 (QR ngân hàng VN: nhóm A → nhóm B) ==================
+
+  static getPicFwdRulesForGroup(settings, settingsKey, groupId) {
+    const all = settings?.[settingsKey];
+    if (!all) return [];
+    for (const gid of Utils.getAlternateGroupIds(groupId)) {
+      const raw = all[gid];
+      if (Array.isArray(raw) && raw.length) return raw;
+    }
+    return [];
+  }
+
+  static getPic3RulesForGroup(settings, groupId) {
+    return Utils.getPicFwdRulesForGroup(settings, 'pic3Settings', groupId);
+  }
+
+  /**
+   * /pic3 on <nhóm A> <nhóm B> <id1,id2,@user> [caption riêng]
+   * @returns {{ sourceGroupId: string, destGroupId: string, allowed: string[], caption: string } | { error: string }}
+   */
+  static parsePic3OnArgs(args) {
+    if (!Array.isArray(args) || args.length < 3) {
+      return { error: 'Thiếu tham số' };
+    }
+    const [sourceGroupId, destGroupId, idsRaw] = args;
+    if (!/^-?\d+$/.test(sourceGroupId)) return { error: 'Nhóm A không hợp lệ (phải là số)' };
+    if (!/^-?\d+$/.test(destGroupId)) return { error: 'Nhóm B không hợp lệ (phải là số)' };
+    if (Utils.getAlternateGroupIds(sourceGroupId).includes(String(destGroupId))) {
+      return { error: 'Nhóm A và nhóm B phải khác nhau' };
+    }
+    const ids = Utils.parsePic3Ids(idsRaw);
+    if (ids.error) return ids;
+    return {
+      sourceGroupId,
+      destGroupId,
+      allowed: ids.allowed,
+      caption: args.slice(3).join(' ').trim(),
+    };
+  }
+
+  /** "123,@user,self" → { allowed: [...] } hoặc { error } */
+  static parsePic3Ids(idsRaw) {
+    const allowed = String(idsRaw || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!allowed.length) return { error: 'Chưa có id được phép' };
+    for (const token of allowed) {
+      const ok =
+        /^\d+$/.test(token) ||
+        /^@[A-Za-z0-9_]{3,}$/.test(token) ||
+        ['self', 'me', '@me'].includes(token.toLowerCase());
+      if (!ok) return { error: `Id không hợp lệ: ${token}` };
+    }
+    return { allowed: Array.from(new Set(allowed)) };
+  }
+
+  /** Caption gốc + caption riêng + số thứ tự (luôn có số thứ tự). Giới hạn 1024 ký tự của Telegram. */
+  /** Ngày theo giờ Việt Nam (YYYY-MM-DD), dùng để reset số thứ tự Pic3/Pic4 lúc 0h. */
+  static vnDateKey(now = Date.now()) {
+    return new Date(Number(now) + 7 * 3600 * 1000).toISOString().slice(0, 10);
+  }
+
+  /** Số thứ tự đã dùng trong ngày VN hiện tại (0 nếu rule chưa gửi gì hôm nay). */
+  static picFwdCounterToday(rule, now = Date.now()) {
+    if (!rule) return 0;
+    if (rule.counterDate && rule.counterDate !== Utils.vnDateKey(now)) return 0;
+    return Number(rule.counter) || 0;
+  }
+
+  static nextPicFwdSeq(rule, now = Date.now()) {
+    return Utils.picFwdCounterToday(rule, now) + 1;
+  }
+
+  static commitPicFwdSeq(rule, seq, now = Date.now()) {
+    rule.counter = seq;
+    rule.counterDate = Utils.vnDateKey(now);
+  }
+
+  static buildPic3Caption(original, custom, seq, maxLen = 1024) {
+    const tail = `#${seq}`;
+    const head = [original, custom]
+      .map((s) => String(s || '').trim())
+      .filter(Boolean)
+      .join('\n');
+    if (!head) return tail;
+    const room = maxLen - tail.length - 1;
+    const clipped = head.length > room ? `${head.slice(0, Math.max(0, room - 1))}…` : head;
+    return `${clipped}\n${tail}`;
+  }
+
+  /**
+   * Gọi OpenAI chat/completions với nội dung user bất kỳ, kỳ vọng JSON { "<jsonKey>": true|false }.
+   * Trả true/false, null khi lỗi.
+   */
+  static async classifyOpenAI({ apiKey, model, userContent, jsonKey, tag }) {
+    if (!apiKey) {
+      Utils.log(`❌ ${tag}: thiếu OPENAI_API_KEY trong .env`);
+      return null;
+    }
+    try {
+      const res = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        signal: AbortSignal.timeout(25000),
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: model || 'gpt-4o-mini',
+          temperature: 0,
+          response_format: { type: 'json_object' },
+          messages: [
+            { role: 'system', content: 'Bạn chỉ trả JSON hợp lệ, không giải thích.' },
+            { role: 'user', content: userContent },
+          ],
+        }),
+      });
+      if (!res.ok) {
+        Utils.log(`❌ ${tag} OpenAI HTTP ${res.status}`);
+        return null;
+      }
+      const data = await res.json();
+      let content = data?.choices?.[0]?.message?.content || '';
+      content = String(content).trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+      const parsed = JSON.parse(content);
+      return parsed?.[jsonKey] === true;
+    } catch (error) {
+      Utils.log(`❌ ${tag} OpenAI lỗi: ${error.message}`);
+      return null;
+    }
+  }
+
+  /** Hỏi OpenAI vision một câu hỏi true/false về ảnh. */
+  static async classifyImageOpenAI({ apiKey, model, imageBuffer, mime, instruction, jsonKey, tag }) {
+    if (!imageBuffer || !imageBuffer.length) return null;
+    const type = mime || 'image/jpeg';
+    return Utils.classifyOpenAI({
+      apiKey,
+      model,
+      jsonKey,
+      tag,
+      userContent: [
+        { type: 'text', text: instruction },
+        {
+          type: 'image_url',
+          image_url: { url: `data:${type};base64,${imageBuffer.toString('base64')}` },
+        },
+      ],
+    });
+  }
+
+  /** Hỏi OpenAI một câu hỏi true/false về một đoạn text. */
+  static async classifyTextOpenAI({ apiKey, model, text, instruction, jsonKey, tag }) {
+    const body = String(text || '').trim();
+    if (!body) return null;
+    return Utils.classifyOpenAI({
+      apiKey,
+      model,
+      jsonKey,
+      tag,
+      userContent: `${instruction}\n\nTin nhắn:\n"""\n${body}\n"""`,
+    });
+  }
+
+  /** Ảnh có phải QR nhận tiền ngân hàng Việt Nam không (pic3). */
+  static classifyVnBankQrOpenAI(args) {
+    const instruction = [
+      'Nhìn ảnh và cho biết đây có phải ảnh mã QR chuyển khoản/nhận tiền của ngân hàng Việt Nam hay không',
+      '(VietQR, NAPAS 247, QR từ app ngân hàng hoặc ví Việt Nam).',
+      'Chỉ trả JSON dạng {"is_vn_bank_qr": true|false, "reason": "ngắn gọn"}.',
+      'is_vn_bank_qr chỉ true khi ảnh có mã QR rõ ràng và là QR ngân hàng Việt Nam.',
+      'Ảnh thường, ảnh chụp màn hình không có QR, QR của nước khác hoặc QR không phải ngân hàng thì false.',
+    ].join(' ');
+    return Utils.classifyImageOpenAI({ ...args, instruction, jsonKey: 'is_vn_bank_qr', tag: 'Pic3' });
+  }
+
+  /** Ảnh có phải bill/biên lai chuyển khoản ngân hàng bằng VND không (pic4). */
+  static classifyVnTransferBillOpenAI(args) {
+    const instruction = [
+      'Nhìn ảnh và cho biết đây có phải ảnh bill/biên lai chuyển khoản ngân hàng bằng VND hay không',
+      '(ảnh chụp màn hình app ngân hàng hoặc ví Việt Nam báo giao dịch chuyển tiền thành công/chi tiết giao dịch,',
+      'có số tiền bằng VND/đ, người nhận hoặc số tài khoản, thời gian hoặc mã giao dịch).',
+      'Chỉ trả JSON dạng {"is_vnd_transfer_bill": true|false, "reason": "ngắn gọn"}.',
+      'is_vnd_transfer_bill chỉ true khi ảnh là bill chuyển khoản có số tiền VND.',
+      'Ảnh chỉ có mã QR, ảnh thường, tin nhắn chat, bill bằng tiền tệ khác (USDT, CNY, USD...), hoá đơn mua hàng hoặc ảnh không liên quan thì false.',
+    ].join(' ');
+    return Utils.classifyImageOpenAI({
+      ...args,
+      instruction,
+      jsonKey: 'is_vnd_transfer_bill',
+      tag: 'Pic4',
+    });
+  }
+
+  /**
+   * Lọc nhanh trước khi gọi AI: chỉ tin có vẻ là thông tin chuyển khoản (có dãy 6-19 chữ số làm STK),
+   * không phải lệnh, không phải thông báo biến động số dư, không quá dài.
+   */
+  static looksLikeTransferInfoText(text) {
+    const t = String(text == null ? '' : text).trim();
+    if (!t || t.length > 600) return false;
+    if (t.startsWith('/')) return false;
+    if (Utils.isTransactionMessage(t)) return false;
+    const compact = t.replace(/(\d)[ .-](?=\d)/g, '$1');
+    return /\d{6,19}/.test(compact);
+  }
+
+  /** Tin text có phải thông tin nhận chuyển khoản ngân hàng VN (kiểu tin /qr on dùng để tạo QR) không (pic3). */
+  static classifyVnTransferInfoTextOpenAI(args) {
+    const instruction = [
+      'Cho biết tin nhắn dưới đây có phải thông tin nhận chuyển khoản ngân hàng Việt Nam hay không,',
+      'tức là tin mà từ đó có thể tạo mã QR chuyển khoản (VietQR).',
+      'Tin hợp lệ có đủ: số tài khoản (chuỗi từ 6 chữ số trở lên), tên ngân hàng Việt Nam (vd Vietcombank, MB, ACB, Techcombank, BIDV, VPBank, Agribank, TPBank...) và tên chủ tài khoản.',
+      'Có thể kèm số tiền (vd 500.000, 5tr, 100k, vnd) và nội dung chuyển khoản.',
+      'Nhãn có thể bằng tiếng Việt, Anh hoặc Trung (卡号, 账号, 银行, 姓名, Tên, Ngân hàng, STK, Bank, Account...),',
+      'hoặc không có nhãn; các dòng có thể theo thứ tự bất kỳ; bỏ qua dòng nhiễu chỉ có 1 ký tự (vd số thứ tự "1").',
+      'Chỉ trả JSON dạng {"is_vn_transfer_info": true|false, "reason": "ngắn gọn"}.',
+      'is_vn_transfer_info là false với: tin chat thường, thông báo biến động số dư hoặc giao dịch đã xảy ra (Tiền vào, Số dư, 入款),',
+      'số điện thoại, mã đơn hàng, mã vận đơn, tài khoản ngân hàng nước ngoài hoặc ví USDT, thiếu số tài khoản hoặc ngân hàng hoặc tên chủ tài khoản.',
+    ].join(' ');
+    return Utils.classifyTextOpenAI({
+      ...args,
+      instruction,
+      jsonKey: 'is_vn_transfer_info',
+      tag: 'Pic3',
+    });
+  }
+
   // ================== COPYALL / NEWCOPY ==================
 
   static makeCopyWatermarkKey(sourceId, destId) {
@@ -825,6 +1383,19 @@ class Utils {
     return { timeArg: timeTokens[0].trim(), sourceId: idTokens[0].trim() };
   }
 
+  // ================== CAL (/cal máy tính) ==================
+
+  static _mathCalInstance = null;
+
+  static getMathCal() {
+    if (!Utils._mathCalInstance) {
+      const { create, all } = require('mathjs');
+      Utils._mathCalInstance = create(all, {});
+    }
+    return Utils._mathCalInstance;
+  }
+
+  /** Tránh reply nhầm chat / ngày; số đơn thuần (vd 100) không coi là biểu thức */
   /**
    * Tìm URL tin nhắn Telegram trong args hoặc chuỗi
    * @returns {string|null}
@@ -1030,19 +1601,6 @@ class Utils {
     return Number.isFinite(n) && n > 0 ? n : 200;
   }
 
-  // ================== CAL (/cal máy tính) ==================
-
-  static _mathCalInstance = null;
-
-  static getMathCal() {
-    if (!Utils._mathCalInstance) {
-      const { create, all } = require('mathjs');
-      Utils._mathCalInstance = create(all, {});
-    }
-    return Utils._mathCalInstance;
-  }
-
-  /** Tránh reply nhầm chat / ngày; số đơn thuần (vd 100) không coi là biểu thức */
   static isCalCandidate(raw) {
     if (!raw || typeof raw !== 'string') return false;
     const line = raw.trim().split('\n')[0].trim();
@@ -1063,7 +1621,6 @@ class Utils {
   /**
    * k,n = nghìn; tr, m = triệu; tỷ, ty, b, t = tỷ
    * Dính: XtrY = (X + Y/10^len(Y)) * 1e6; XtrYk = X*1e6 + Y*1e3 (tỷ: *1e9)
-   * Trước: form có ...k/...n sau phần dính, sau đó form thập phân, cuối cùng cách tách cũ
    */
   static preprocessCalExpression(s) {
     let t = s.trim().split('\n')[0].trim();
@@ -1185,6 +1742,548 @@ class Utils {
       }
     }
     return chunks;
+  }
+
+  static RATE_UNAVAILABLE = '汇率暂时无法获取';
+
+  static ensureRateDesk(settings) {
+    let changed = false;
+    if (!settings.rateDesk || typeof settings.rateDesk !== 'object' || Array.isArray(settings.rateDesk)) {
+      settings.rateDesk = {};
+      changed = true;
+    }
+    const desk = settings.rateDesk;
+    if (desk.markup == null) {
+      desk.markup = 230;
+      changed = true;
+    }
+    if (desk.amount == null) {
+      desk.amount = 100000000;
+      changed = true;
+    }
+    if (desk.row == null) {
+      desk.row = 5;
+      changed = true;
+    }
+    if (desk.priceEnabled == null) {
+      desk.priceEnabled = true;
+      changed = true;
+    }
+    if (!desk.desks || typeof desk.desks !== 'object' || Array.isArray(desk.desks)) {
+      desk.desks = {};
+      changed = true;
+    }
+    if (!desk.customers || typeof desk.customers !== 'object' || Array.isArray(desk.customers)) {
+      desk.customers = {};
+      changed = true;
+    }
+    return changed;
+  }
+
+  /** null | 'price' | 'card'. Tin giao dịch ngân hàng không tính. */
+  static detectRateAsk(text) {
+    const raw = text == null ? '' : String(text);
+    if (!raw.trim() || Utils.isTransactionMessage(raw)) return null;
+    const card = /银行卡|要卡|换卡|卡号|卡/u.test(raw) || /\bka\b/i.test(raw);
+    const price =
+      raw.includes('汇率') ||
+      raw.includes('价格') ||
+      raw.includes('牌价') ||
+      raw.includes('多少') ||
+      raw.toLowerCase().includes('huilv');
+    if (card && price) return 'both';
+    if (card) return 'card';
+    if (price) return 'price';
+    return null;
+  }
+
+  static parseAskNumber(token) {
+    if (/^\d{1,3}(\.\d{3})+$/.test(token) || /^\d{1,3}(,\d{3})+$/.test(token)) {
+      if (token.startsWith('0')) return null;
+      return Number(token.replace(/[.,]/g, ''));
+    }
+    if (/^\d+$/.test(token)) {
+      if (token.startsWith('0')) return null;
+      return Number(token);
+    }
+    if (/^\d+[.,]\d{1,2}$/.test(token)) return Number(token.replace(',', '.'));
+    return null;
+  }
+
+  static formatVndAmount(amount) {
+    const n = Math.round(Number(amount));
+    if (!Number.isFinite(n) || n <= 0) return null;
+    const grouped = String(n).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+    return `${grouped} vnd`;
+  }
+
+  /** Số tiền đầu tiên trong câu hỏi. Bỏ dãy số trơn như số tài khoản. */
+  static extractAskAmount(text) {
+    const raw = String(text || '');
+    if (!raw.trim()) return null;
+    const number = '(\\d{1,3}(?:\\.\\d{3})+|\\d{1,3}(?:,\\d{3})+|\\d+(?:[.,]\\d{1,2})?)';
+    const specs = [
+      { re: new RegExp(`${number}\\s*(?:triệu|trieu|tr)(?![\\p{L}\\p{N}])`, 'giu'), mult: 1000000 },
+      { re: new RegExp(`${number}\\s*万`, 'gu'), mult: 10000 },
+      { re: new RegExp(`${number}\\s*亿`, 'gu'), mult: 100000000 },
+      { re: new RegExp(`${number}\\s*(?:vnd|vnđ|vnĐ|đồng|Đồng|dong|đ|Đ)(?![\\p{L}\\p{N}])`, 'giu'), mult: 1 },
+      { re: /(\d{1,3}(?:\.\d{3})+|\d{1,3}(?:,\d{3})+)/g, mult: 1 },
+    ];
+    let best = null;
+    for (const spec of specs) {
+      spec.re.lastIndex = 0;
+      let match = spec.re.exec(raw);
+      while (match) {
+        const value = Utils.parseAskNumber(match[1]);
+        const amount = value == null ? null : value * spec.mult;
+        if (amount > 0 && (!best || match.index < best.index || (match.index === best.index && match[0].length > best.length))) {
+          best = { index: match.index, length: match[0].length, amount };
+        }
+        match = spec.re.exec(raw);
+      }
+    }
+    return best ? Utils.formatVndAmount(best.amount) : null;
+  }
+
+  static stripVi(text) {
+    return String(text || '')
+      .replace(/[đĐ]/g, 'd')
+      .normalize('NFD')
+      .replace(/\p{M}/gu, '')
+      .toLowerCase();
+  }
+
+  /** 'ok' | 'change' | 'locked' | null. Từ tín hiệu chỉ cần nằm trong câu. Phủ định thì xin thẻ mới. */
+  static classifyCardReply(text) {
+    const folded = Utils.stripVi(text).replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!folded) return null;
+    if (/\bkhoa\b/.test(folded)) return 'locked';
+    if (/\bdoi\b/.test(folded)) return 'change';
+    const raw = String(text || '').toLowerCase();
+    const negated = /\bkhong\b|\bko\b/.test(folded)
+      || /đừng/.test(raw)
+      || (/\bdung\b/.test(folded) && !/dùng/.test(raw));
+    if (negated) return 'change';
+    return Utils.cardOkSignals().some((pattern) => pattern.test(folded)) ? 'ok' : null;
+  }
+
+  static cardOkSignals() {
+    return [
+      /binh thuong/,
+      /\bbthg\b/,
+      /\bbth\b/,
+      /\bbt\b/,
+      /danh vao/,
+      /\bdv\b/,
+      /\bcon\b/,
+      /\bvao\b/,
+    ];
+  }
+
+  /** 'yes' | 'no' | null. Trả lời câu "thẻ đã test chưa". Phủ định được xét trước. */
+  static classifyTestReply(text) {
+    const folded = Utils.stripVi(text).replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!folded) return null;
+    const raw = String(text || '').toLowerCase();
+    const no = /đừng/.test(raw)
+      || /\bkhong\b|\bko\b|\bchua\b|\bnham\b|\bsai\b|\bdoi\b|\bkhoa\b/.test(folded)
+      || (/\bdung\b/.test(folded) && !/dùng/.test(raw) && !/đúng/.test(raw));
+    if (no) return 'no';
+    const yes = [
+      /\broi\b/,
+      /\bda test\b/,
+      /\btest\b/,
+      /\bok\b/,
+      /\boke\b/,
+      /\bduoc\b/,
+      /\bxong\b/,
+      ...Utils.cardOkSignals(),
+    ];
+    if (/đúng/.test(raw) || yes.some((pattern) => pattern.test(folded))) return 'yes';
+    return null;
+  }
+
+  static matchBankName(foldedText) {
+    const rules = [
+      [/vietcombank|\bvcb\b/, 'Vietcombank'],
+      [/vietinbank|\bvietin\b|\bctg\b/, 'VietinBank'],
+      [/\bbidv\b/, 'BIDV'],
+      [/agribank/, 'Agribank'],
+      [/techcombank|\btcb\b/, 'Techcombank'],
+      [/mbbank|mb\s*bank|\bmb\b/, 'MB'],
+      [/\bacb\b/, 'ACB'],
+      [/vpbank|\bvpb\b/, 'VPBank'],
+      [/tpbank|\btpb\b/, 'TPBank'],
+      [/sacombank|\bstb\b/, 'Sacombank'],
+      [/hdbank|\bhdb\b/, 'HDBank'],
+      [/\bmsb\b|maritime/, 'MSB'],
+      [/\bshb\b/, 'SHB'],
+      [/\bvib\b/, 'VIB'],
+      [/\bocb\b/, 'OCB'],
+      [/seabank/, 'SeABank'],
+      [/eximbank|\beib\b/, 'Eximbank'],
+      [/nam\s*a\s*bank|namabank/, 'Nam A Bank'],
+      [/lpbank|lien\s*viet/, 'LPBank'],
+      [/abbank/, 'ABBank'],
+      [/bac\s*a\s*bank|bacabank/, 'Bac A Bank'],
+      [/vietabank|\bvab\b/, 'VietABank'],
+      [/kienlong|kien\s*long/, 'KienlongBank'],
+      [/\bncb\b/, 'NCB'],
+      [/pvcombank|pvcom/, 'PVcomBank'],
+      [/dong\s*a\s*bank|donga/, 'DongA Bank'],
+      [/shinhan/, 'Shinhan'],
+      [/hsbc/, 'HSBC'],
+    ];
+    for (const [pattern, name] of rules) {
+      if (pattern.test(foldedText)) return name;
+    }
+    return '';
+  }
+
+  static matchAccountNumber(lines, folded) {
+    const label = /(stk|so tk|so tai khoan|tai khoan|账号|帐号)/;
+    const pick = (line) => {
+      const compact = String(line).replace(/(?<=\d)\s+(?=\d)/g, '');
+      const found = compact.match(/\d{6,19}/g);
+      if (!found || !found.length) return '';
+      return found.sort((a, b) => b.length - a.length)[0];
+    };
+    for (let i = 0; i < lines.length; i++) {
+      if (label.test(folded[i]) || /账号|帐号/.test(lines[i])) {
+        const account = pick(lines[i]);
+        if (account) return account;
+      }
+    }
+    const loose = [];
+    for (const line of lines) {
+      const account = pick(line);
+      if (account && !/^20\d{6,}$/.test(account)) loose.push(account);
+    }
+    if (!loose.length) return '';
+    const notPhone = loose.find((n) => !(n.length === 10 && n.startsWith('0')));
+    return notPhone || loose[0];
+  }
+
+  static looksLikeHolderName(value) {
+    const name = String(value || '').trim();
+    if (name.length < 4 || name.length > 60) return false;
+    if (/\d{4,}/.test(name)) return false;
+    return /\p{L}/u.test(name);
+  }
+
+  static matchAccountHolder(lines, folded) {
+    const label = /(chu\s*tk|chu\s*tai\s*khoan|ten\s*chu|ho\s*ten|ho\s*va\s*ten|^ten\b|户名|姓名)/;
+    for (let i = 0; i < lines.length; i++) {
+      if (!label.test(folded[i]) && !/户名|姓名/.test(lines[i])) continue;
+      const after = lines[i].split(/[:：]/).slice(1).join(':').trim();
+      if (Utils.looksLikeHolderName(after)) return after;
+      if (lines[i + 1] && Utils.looksLikeHolderName(lines[i + 1])) return lines[i + 1].trim();
+    }
+    for (const line of lines) {
+      if (/^[\p{Lu}][\p{Lu}\s'.]{4,}$/u.test(line) && line.includes(' ')) return line.trim();
+    }
+    return '';
+  }
+
+  /** @returns {{ bank: string, account: string, name: string } | null} */
+  static parseBankCard(text) {
+    const raw = String(text || '').trim();
+    if (!raw) return null;
+    const lines = raw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    if (!lines.length) return null;
+    const folded = lines.map((line) => Utils.stripVi(line));
+    const bank = Utils.matchBankName(folded.join('\n'));
+    const account = Utils.matchAccountNumber(lines, folded);
+    const name = Utils.matchAccountHolder(lines, folded);
+    if (!bank || !account || !name) return null;
+    return { bank, account, name };
+  }
+
+  static formatCardCaption(info) {
+    return `可以进\n银行：${info.bank}\n账号：${info.account}\n户名：${info.name}`;
+  }
+
+  static looksLikeCardText(text) {
+    return /\d{6,}/.test(String(text || ''));
+  }
+
+  static normalizeExtractedCard(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const bank = String(raw.bank || '').trim();
+    const account = String(raw.account || '').replace(/\D/g, '');
+    const name = String(raw.name || '').trim();
+    if (!bank || !name || !/^\d{6,19}$/.test(account)) return null;
+    return { bank, account, name };
+  }
+
+  /**
+   * Tách thẻ bằng OpenAI. Ảnh gửi kèm dạng data URL.
+   * @returns {Promise<{ bank: string, account: string, name: string } | null>}
+   */
+  static async extractBankCardOpenAI({ apiKey, model, text, imageBuffer, mime }) {
+    if (!apiKey) {
+      Utils.log('❌ Thiếu OPENAI_API_KEY trong .env');
+      return null;
+    }
+    const instruction = [
+      'Trích xuất thông tin tài khoản ngân hàng Việt Nam từ chữ hoặc ảnh.',
+      'Chỉ trả JSON với đúng các khóa bank, account, name.',
+      'bank là tên ngân hàng. account chỉ gồm chữ số. name là tên chủ tài khoản.',
+      'Thiếu mục nào thì để chuỗi rỗng. Không bịa số tài khoản hoặc tên.',
+    ].join(' ');
+    const parts = [{ type: 'text', text: instruction }];
+    const bodyText = String(text || '').trim();
+    if (bodyText) parts.push({ type: 'text', text: bodyText });
+    if (imageBuffer && imageBuffer.length) {
+      const type = mime || 'image/jpeg';
+      parts.push({
+        type: 'image_url',
+        image_url: { url: `data:${type};base64,${imageBuffer.toString('base64')}` },
+      });
+    }
+    if (parts.length === 1) return null;
+    try {
+      const res = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        signal: AbortSignal.timeout(25000),
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: model || 'gpt-4o-mini',
+          temperature: 0,
+          response_format: { type: 'json_object' },
+          messages: [
+            { role: 'system', content: 'Bạn chỉ trả JSON hợp lệ, không giải thích.' },
+            { role: 'user', content: parts },
+          ],
+        }),
+      });
+      if (!res.ok) {
+        Utils.log(`❌ OpenAI HTTP ${res.status}`);
+        return null;
+      }
+      const data = await res.json();
+      let content = data?.choices?.[0]?.message?.content || '';
+      content = String(content).trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+      return Utils.normalizeExtractedCard(JSON.parse(content));
+    } catch (error) {
+      Utils.log(`❌ OpenAI lỗi: ${error.message}`);
+      return null;
+    }
+  }
+
+  static rateCardSignature(message) {
+    const text = message?.message || message?.text || '';
+    const digits = String(text).match(/\d{6,}/g);
+    if (digits && digits.length) return `stk:${digits.join(',')}`;
+    const photoId = message?.photo?.id || message?.media?.photo?.id;
+    if (photoId != null) return `photo:${photoId}`;
+    const docId = message?.document?.id || message?.media?.document?.id;
+    if (docId != null) return `doc:${docId}`;
+    return `msg:${message?.id ?? ''}`;
+  }
+
+  static rateReplyHasContent(message, text) {
+    if (text && String(text).trim()) return true;
+    if (!message) return false;
+    if (Utils.hasPhoto(message)) return true;
+    const media = message.media;
+    if (!media) return false;
+    const name = media.className || '';
+    return name === 'MessageMediaDocument' || name === 'MessageMediaPhoto';
+  }
+
+  /** Quảng cáo cột Mua USDT/VND có hạn mức chứa `amount`. null khi không lấy được sổ. */
+  static async fetchOkxSellAds(amount = 100000000) {
+    const target = Number(amount);
+    const url =
+      'https://www.okx.com/v3/c2c/tradingOrders/books?quoteCurrency=vnd&baseCurrency=usdt&side=sell&paymentMethod=all&userType=all&showTrade=false&receivingAds=false&showFollow=false&showAlreadyTraded=false&isAbleFilter=false';
+    const res = await fetch(url, {
+      signal: AbortSignal.timeout(12000),
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': 'Mozilla/5.0',
+      },
+    });
+    if (!res.ok) {
+      Utils.log(`❌ OKX HTTP ${res.status}`);
+      return null;
+    }
+    const body = await res.json();
+    const sell = body?.data?.sell;
+    if (!Array.isArray(sell)) {
+      Utils.log('❌ OKX không có sổ cột Mua');
+      return null;
+    }
+    return sell.filter((ad) => {
+      const min = Number(ad?.quoteMinAmountPerOrder);
+      const max = Number(ad?.quoteMaxAmountPerOrder);
+      return Number.isFinite(min) && Number.isFinite(max) && min <= target && max >= target;
+    });
+  }
+
+  /**
+   * Hàng `row` (mặc định 5) trên cột Mua USDT/VND, hạn mức chứa `amount`, cộng `markup`.
+   * @returns {Promise<string>} `汇率：…` hoặc RATE_UNAVAILABLE
+   */
+  static async fetchOkxHuilv({ amount = 100000000, row = 5, markup = 230 } = {}) {
+    const target = Number(amount);
+    const want = Number(row);
+    const extra = Number(markup);
+    try {
+      const fit = await Utils.fetchOkxSellAds(target);
+      if (!Array.isArray(fit)) return Utils.RATE_UNAVAILABLE;
+      if (!Number.isInteger(want) || want < 1 || fit.length < want) {
+        Utils.log(`❌ OKX cột Mua mốc ${target} chỉ có ${fit.length} hàng, cần hàng ${want}`);
+        return Utils.RATE_UNAVAILABLE;
+      }
+      const price = Number(fit[want - 1].price);
+      if (!Number.isFinite(price)) return Utils.RATE_UNAVAILABLE;
+      const quoted = Math.round(price) + (Number.isFinite(extra) ? extra : 0);
+      return `汇率：${quoted}`;
+    } catch (error) {
+      Utils.log(`❌ OKX lỗi: ${error.message}`);
+      return Utils.RATE_UNAVAILABLE;
+    }
+  }
+
+  /** Bỏ `skip` thương nhân đầu, liệt kê `count` giá tiếp theo. null khi lỗi mạng. */
+  static async listOkxMerchants({ amount = 100000000, skip = 1, count = 10 } = {}) {
+    const fit = await Utils.fetchOkxSellAds(amount);
+    if (!Array.isArray(fit)) return null;
+    return Utils.formatP2pMerchantList('OKX', fit.map((ad) => ({
+      price: ad?.price,
+      nick: ad?.nickName,
+    })), { skip, count });
+  }
+
+  static coversFiatAmount(min, max, amount) {
+    return Number.isFinite(min) && Number.isFinite(max) && min <= amount && max >= amount;
+  }
+
+  static async fetchBinanceBuyAds(amount = 100000000) {
+    const target = Number(amount);
+    const url = 'https://p2p.binance.com/bapi/c2c/v2/friendly/c2c/adv/search';
+    const collected = [];
+    for (let page = 1; page <= 3 && collected.length < 11; page += 1) {
+      const res = await fetch(url, {
+        method: 'POST',
+        signal: AbortSignal.timeout(12000),
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          'User-Agent': 'Mozilla/5.0',
+        },
+        body: JSON.stringify({
+          asset: 'USDT',
+          fiat: 'VND',
+          merchantCheck: false,
+          page,
+          payTypes: [],
+          publisherType: null,
+          rows: 20,
+          tradeType: 'BUY',
+          transAmount: String(target),
+        }),
+      });
+      if (!res.ok) {
+        Utils.log(`❌ Binance HTTP ${res.status}`);
+        return null;
+      }
+      const body = await res.json();
+      if (body?.code !== '000000' || !Array.isArray(body.data)) {
+        Utils.log('❌ Binance không có sổ cột Mua');
+        return null;
+      }
+      for (const row of body.data) {
+        const adv = row?.adv || {};
+        const min = Number(adv.minSingleTransAmount);
+        const hardMax = Number(adv.maxSingleTransAmount);
+        const dynamic = Number(adv.dynamicMaxSingleTransAmount);
+        const max = Number.isFinite(dynamic) && dynamic > 0 ? Math.min(hardMax, dynamic) : hardMax;
+        if (!Utils.coversFiatAmount(min, max, target)) continue;
+        collected.push({ price: adv.price, nick: row?.advertiser?.nickName });
+      }
+      if (body.data.length < 20) break;
+    }
+    return collected;
+  }
+
+  static async fetchBybitBuyAds(amount = 100000000) {
+    const target = Number(amount);
+    const url = 'https://api2.bybit.com/fiat/otc/item/online';
+    const collected = [];
+    for (let page = 1; page <= 3 && collected.length < 11; page += 1) {
+      const res = await fetch(url, {
+        method: 'POST',
+        signal: AbortSignal.timeout(12000),
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          'User-Agent': 'Mozilla/5.0',
+        },
+        body: JSON.stringify({
+          userId: '',
+          tokenId: 'USDT',
+          currencyId: 'VND',
+          payment: [],
+          side: '1',
+          size: '20',
+          page: String(page),
+          amount: String(target),
+          authMaker: false,
+          canTrade: false,
+        }),
+      });
+      if (!res.ok) {
+        Utils.log(`❌ Bybit HTTP ${res.status}`);
+        return null;
+      }
+      const body = await res.json();
+      const items = body?.result?.items;
+      if (body?.ret_code !== 0 || !Array.isArray(items)) {
+        Utils.log('❌ Bybit không có sổ cột Mua');
+        return null;
+      }
+      for (const ad of items) {
+        const min = Number(ad?.minAmount);
+        const max = Number(ad?.maxAmount);
+        if (!Utils.coversFiatAmount(min, max, target)) continue;
+        collected.push({ price: ad?.price, nick: ad?.nickName });
+      }
+      if (items.length < 20) break;
+    }
+    return collected;
+  }
+
+  static async listBinanceMerchants({ amount = 100000000, skip = 1, count = 10 } = {}) {
+    const fit = await Utils.fetchBinanceBuyAds(amount);
+    if (!Array.isArray(fit)) return null;
+    return Utils.formatP2pMerchantList('Binance', fit, { skip, count });
+  }
+
+  static async listBybitMerchants({ amount = 100000000, skip = 1, count = 10 } = {}) {
+    const fit = await Utils.fetchBybitBuyAds(amount);
+    if (!Array.isArray(fit)) return null;
+    return Utils.formatP2pMerchantList('Bybit', fit, { skip, count });
+  }
+
+  static formatP2pMerchantList(exchange, ads, { skip = 1, count = 10 } = {}) {
+    const start = Math.max(0, Number(skip) || 0);
+    const take = Math.max(0, Number(count) || 0);
+    const rows = ads.slice(start, start + take);
+    const lines = rows.map((ad, index) => {
+      const price = Number(ad?.price);
+      const shown = Number.isFinite(price) ? String(Math.round(price)) : '?';
+      const nick = String(ad?.nick || 'không tên').replace(/\s+/g, ' ').trim().slice(0, 40);
+      return `${start + index + 1}. ${shown} — ${nick}`;
+    });
+    const header = `${exchange} cột Mua USDT/VND, mốc 100 triệu. Bỏ thương nhân đầu, ${take} người tiếp theo:`;
+    if (!lines.length) return `${header}\nKhông còn thương nhân sau người đầu.`;
+    const short = lines.length < take ? `\nChỉ còn ${lines.length} thương nhân sau người đầu.` : '';
+    return `${header}\n${lines.join('\n')}${short}`;
   }
 }
 
