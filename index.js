@@ -24,6 +24,7 @@ const PIC_FORWARD_KINDS = {
     what: 'QR ngân hàng VN',
     classify: (args) => Utils.classifyVnBankQrOpenAI(args),
     lateAmount: true,
+    recordLink: true,
     acceptsText: true,
     textWhat: 'thông tin chuyển khoản ngân hàng VN',
     classifyText: (args) => Utils.classifyVnTransferInfoTextOpenAI(args),
@@ -35,6 +36,7 @@ const PIC_FORWARD_KINDS = {
     settingsKey: 'pic4Settings',
     what: 'bill chuyển khoản VND',
     classify: (args) => Utils.classifyVnTransferBillOpenAI(args),
+    linkToPic3: true,
   },
 };
 
@@ -42,6 +44,7 @@ class BankTransactionUserbot {
   constructor() {
     this.client = null;
     this.settings = Utils.loadSettings();
+    this.picLinks = Utils.loadPicLinks(); // QR pic3 (A→B) chờ bill pic4 (B→A) để reply đúng QR
     this.isRunning = false;
     this.processedMessages = new Map(); // Store timestamp with message
     this.processingMessages = new Set(); // Track currently processing messages
@@ -1889,6 +1892,7 @@ Ví dụ: /pic3 on -1001111111111 -1002222222222 123456789,@user Ghi chú thêm
 
 **Commands - Pic4 (bill chuyển khoản VND nhóm A → nhóm B, 👑 admin):**
 Giống hệt /pic3 (on, add, del, list, off) nhưng AI xác nhận ảnh là bill chuyển khoản VND mới gửi sang B. Số thứ tự #N tính riêng.
+**Liên kết Pic3 ↔ Pic4:** nếu pic4 có nhóm ngược với một pic3 (pic3 A→B, pic4 B→A, vd \`/pic3 on A B ...\` và \`/pic4 on B A ...\`), khi bill từ B gửi về A bot dùng AI đọc số tiền, STK, tên, ngân hàng trên bill và so với QR pic3 chưa có bill; xác định được đúng 1 QR thì bill được gửi dạng **reply vào QR gốc ở nhóm A**, không đủ thông tin thì gửi bình thường (không reply). Dữ liệu QR lưu 72 giờ trong file pic-links.json.
 Ví dụ: /pic4 on -1001111111111 -1002222222222 123456789,@user Ghi chú thêm
 
 **Lưu ý Pic2:** chỉ chạy khi user gửi **ảnh** (không tính sticker). Nhiều rule cùng khớp một user → dùng rule **đầu tiên** trong list (một reply cho một tin ảnh).
@@ -5967,6 +5971,15 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       return;
     }
 
+    let linked = null;
+    if (kind.linkToPic3) {
+      try {
+        linked = await this.resolvePicQrLink(rule, chatId, buffer, mime);
+      } catch (error) {
+        Utils.log(`⚠️ ${kind.label}: lỗi tìm QR tương ứng: ${error.message}`);
+      }
+    }
+
     const seq = Utils.nextPicFwdSeq(rule);
     const caption = Utils.buildPic3Caption(message.message || message.text || '', rule.caption, seq);
     let sentMessage = null;
@@ -5975,11 +5988,28 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       const ext = mime.split('/')[1] || 'jpg';
       const file = new CustomFile(`${kind.cmd}.${ext}`, buffer.length, '', buffer);
       this.markPicFwdOutbound(rule.destGroupId);
-      sentMessage = await this.client.sendFile(rule.destGroupId, { file, caption });
+      try {
+        sentMessage = await this.client.sendFile(rule.destGroupId, {
+          file,
+          caption,
+          ...(linked ? { replyTo: linked.sourceMessageId } : {}),
+        });
+      } catch (error) {
+        if (!linked) throw error;
+        Utils.log(`⚠️ ${kind.label}: không reply được QR (${error.message}), gửi không reply`);
+        linked = null;
+        sentMessage = await this.client.sendFile(rule.destGroupId, { file, caption });
+      }
       this.markPicFwdOutbound(rule.destGroupId);
     } catch (error) {
       Utils.log(`❌ ${kind.label} không gửi được sang ${rule.destGroupId}: ${error.message}`);
       return;
+    }
+    if (linked) {
+      linked.billedAt = Date.now();
+      linked.billId = Array.isArray(sentMessage) ? sentMessage[0]?.id : sentMessage?.id;
+      Utils.savePicLinks(this.picLinks);
+      Utils.log(`🔗 ${kind.label} #${seq}: bill reply QR ${linked.sourceGroupId}/${linked.sourceMessageId} (#${linked.seq})`);
     }
 
     Utils.commitPicFwdSeq(rule, seq);
@@ -5988,6 +6018,11 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     await this.reactHeart(chatId, message.id);
 
     const sentId = Array.isArray(sentMessage) ? sentMessage[0]?.id : sentMessage?.id;
+    if (sentId && kind.recordLink) {
+      this.recordPicLink(rule, chatId, message, sentId, seq, { buffer, mime }).catch((error) =>
+        Utils.log(`⚠️ ${kind.label}: không lưu liên kết QR: ${error.message}`)
+      );
+    }
     if (sentId && kind.lateAmount && !Utils.hasAmountInText(message.message || message.text || '')) {
       await this.registerPicFwdPending(kindKey, message, chatId, rule, sentId, seq);
     }
@@ -6021,9 +6056,10 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
 
     const seq = Utils.nextPicFwdSeq(rule);
     const body = Utils.buildPic3Caption(text, rule.caption, seq, 4096);
+    let sentText = null;
     try {
       this.markPicFwdOutbound(rule.destGroupId);
-      await this.client.sendMessage(rule.destGroupId, { message: body });
+      sentText = await this.client.sendMessage(rule.destGroupId, { message: body });
       this.markPicFwdOutbound(rule.destGroupId);
     } catch (error) {
       Utils.log(`❌ ${kind.label} không gửi được text sang ${rule.destGroupId}: ${error.message}`);
@@ -6034,6 +6070,74 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     Utils.saveSettings(this.settings);
     Utils.log(`${kind.emoji} ${kind.label} #${seq} (text): ${chatId}/${message.id} → ${rule.destGroupId}`);
     await this.reactHeart(chatId, message.id);
+
+    const sentTextId = Array.isArray(sentText) ? sentText[0]?.id : sentText?.id;
+    if (sentTextId && kind.recordLink) {
+      this.recordPicLink(rule, chatId, message, sentTextId, seq, { text }).catch((error) =>
+        Utils.log(`⚠️ ${kind.label}: không lưu liên kết QR: ${error.message}`)
+      );
+    }
+  }
+
+  async recordPicLink(rule, chatId, message, destMessageId, seq, { buffer, mime, text } = {}) {
+    const record = {
+      id: `${rule.id}_${destMessageId}`,
+      ruleId: rule.id,
+      sourceGroupId: String(chatId),
+      destGroupId: String(rule.destGroupId),
+      sourceMessageId: message.id,
+      destMessageId,
+      seq,
+      captionAmount: Utils.parseVndAmount(message.message || message.text || ''),
+      info: null,
+      createdAt: Date.now(),
+      billedAt: null,
+    };
+    this.picLinks.push(record);
+    Utils.savePicLinks(this.picLinks);
+    const info = await Utils.extractTransferInfoOpenAI({
+      apiKey: config.openaiApiKey,
+      model: config.openaiModel,
+      imageBuffer: buffer,
+      mime,
+      text,
+      role: 'qr',
+      tag: 'Pic3',
+    });
+    if (!info) {
+      Utils.log(`⚠️ Pic3 #${seq}: không đọc được thông tin QR để liên kết bill`);
+      return;
+    }
+    record.info = { ...info, amount: info.amount || record.captionAmount || null };
+    Utils.savePicLinks(this.picLinks);
+  }
+
+  async resolvePicQrLink(rule, chatId, buffer, mime) {
+    const candidates = Utils.getLinkedPicQrRecords(this.picLinks, chatId, rule.destGroupId);
+    if (!candidates.length) return null;
+    const info = await Utils.extractTransferInfoOpenAI({
+      apiKey: config.openaiApiKey,
+      model: config.openaiModel,
+      imageBuffer: buffer,
+      mime,
+      role: 'bill',
+      tag: 'Pic4',
+    });
+    if (!info) return null;
+    const record = Utils.pickMatchingQr(info, candidates);
+    if (!record) {
+      Utils.log(`ℹ️ Pic4: không xác định được QR tương ứng (${candidates.length} QR chờ), gửi không reply`);
+    }
+    return record;
+  }
+
+  updatePicLinkAmount(rule, destMessageId, originalText) {
+    const record = this.picLinks.find((r) => r.ruleId === rule.id && r.destMessageId === destMessageId);
+    const amount = Utils.parseVndAmount(originalText);
+    if (!record || !amount) return;
+    record.captionAmount = amount;
+    if (record.info && !record.info.amount) record.info.amount = amount;
+    Utils.savePicLinks(this.picLinks);
   }
 
   picFwdLateWindowMs() {
@@ -6082,6 +6186,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     const caption = Utils.buildPic3Caption(originalText, entry.rule.caption, entry.seq);
     try {
       await this.client.editMessage(entry.destGroupId, { message: entry.destMessageId, text: caption });
+      this.updatePicLinkAmount(entry.rule, entry.destMessageId, originalText);
       Utils.log(
         `${kind.emoji} ${kind.label} #${entry.seq}: bổ sung số tiền ${entry.chatId}/${entry.sourceMessageId} → ${entry.destGroupId}/${entry.destMessageId}`
       );
