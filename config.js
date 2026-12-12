@@ -27,6 +27,10 @@ module.exports = {
   // Settings file path
   settingsFile: './settings.json',
 
+  // MongoDB (tùy chọn): lưu settings + pic-links. Cần cả MONGODB_URI và MONGODB_DB (mỗi bot một DB riêng)
+  mongoUri: process.env.MONGODB_URI || '',
+  mongoDb: process.env.MONGODB_DB || '',
+
   // /copyall & /newcopy: giới hạn mỗi lần chạy (tăng càng cao càng dễ FLOOD_WAIT / chậm)
   copyAllMaxCollect: parseInt(process.env.COPYALL_MAX_COLLECT || '5000', 10),
   copyAllMaxCopy: parseInt(process.env.COPYALL_MAX_COPY || '5000', 10),

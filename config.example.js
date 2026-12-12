@@ -13,6 +13,10 @@ module.exports = {
   // Đường dẫn file settings
   settingsFile: './settings.json',
 
+  // MongoDB (tùy chọn)
+  mongoUri: process.env.MONGODB_URI || '',
+  mongoDb: process.env.MONGODB_DB || '',
+
   copyAllMaxCollect: parseInt(process.env.COPYALL_MAX_COLLECT || '5000', 10),
   copyAllMaxCopy: parseInt(process.env.COPYALL_MAX_COPY || '3000', 10),
 

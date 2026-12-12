@@ -1,6 +1,7 @@
 const fs = require('fs');
 const crypto = require('crypto');
 const config = require('./config');
+const Storage = require('./storage');
 
 class Utils {
   // Load settings từ file
@@ -22,6 +23,7 @@ class Utils {
   static saveSettings(settings) {
     try {
       fs.writeFileSync(config.settingsFile, JSON.stringify(settings, null, 2));
+      Storage.scheduleSave('settings', settings);
       return true;
     } catch (error) {
       console.error('Lỗi khi save settings:', error);
@@ -1710,7 +1712,9 @@ class Utils {
 
   static savePicLinks(list, max = 500) {
     try {
-      fs.writeFileSync(Utils.picLinksFile(), JSON.stringify(list.slice(-max)));
+      const trimmed = list.slice(-max);
+      fs.writeFileSync(Utils.picLinksFile(), JSON.stringify(trimmed));
+      Storage.scheduleSave('pic-links', trimmed);
     } catch (error) {
       Utils.log(`⚠️ Không lưu được pic-links.json: ${error.message}`);
     }

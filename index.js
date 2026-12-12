@@ -3,9 +3,11 @@ const { StringSession } = require('telegram/sessions');
 const { NewMessage, Raw } = require('telegram/events');
 const { EditedMessage } = require('telegram/events/EditedMessage');
 const readline = require('readline');
+const nodePath = require('path');
 
 const config = require('./config');
 const Utils = require('./utils');
+const Storage = require('./storage');
 const Ai = require('./ai');
 const ClaudeCode = require('./claude-code');
 const { WfRunner } = require('./workflow-wf1');
@@ -7496,18 +7498,27 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
 }
 
 // Khởi chạy bot
-const bot = new BankTransactionUserbot();
+let bot = null;
+
+async function shutdownStorage() {
+  await Promise.race([
+    Storage.close().catch(() => {}),
+    new Promise((resolve) => setTimeout(resolve, 3000)),
+  ]);
+}
 
 // Handle process signals
-process.on('SIGINT', () => {
+process.on('SIGINT', async () => {
   Utils.log('📤 Nhận tín hiệu SIGINT, đang dừng bot...');
-  bot.stop();
+  if (bot) bot.stop();
+  await shutdownStorage();
   process.exit(0);
 });
 
-process.on('SIGTERM', () => {
+process.on('SIGTERM', async () => {
   Utils.log('📤 Nhận tín hiệu SIGTERM, đang dừng bot...');
-  bot.stop();
+  if (bot) bot.stop();
+  await shutdownStorage();
   process.exit(0);
 });
 
@@ -7522,4 +7533,11 @@ process.on('uncaughtException', (error) => {
 });
 
 // Start bot
-bot.start(); 
+(async () => {
+  await Storage.init({
+    settings: nodePath.resolve(config.settingsFile),
+    'pic-links': nodePath.resolve(Utils.picLinksFile()),
+  });
+  bot = new BankTransactionUserbot();
+  await bot.start();
+})();
