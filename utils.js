@@ -1178,6 +1178,16 @@ class Utils {
     rule.counterDate = Utils.vnDateKey(now);
   }
 
+  static hasAmountInText(text) {
+    const t = String(text == null ? '' : text).trim();
+    if (!t || t.startsWith('/')) return false;
+    if (/(^|[^\d])\d+(?:[.,]\d+)?\s*(?:k|tr|triệu|trieu|nghìn|nghin|ngàn|ngan|vnd|vnđ|đ|m)(?![\p{L}])/iu.test(t)) {
+      return true;
+    }
+    const compact = t.replace(/(\d)[ .,](?=\d{3}(?!\d))/g, '$1');
+    return /\d{4,}/.test(compact);
+  }
+
   static buildPic3Caption(original, custom, seq, maxLen = 1024) {
     const tail = `#${seq}`;
     const head = [original, custom]

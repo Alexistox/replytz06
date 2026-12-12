@@ -1,6 +1,7 @@
 const { TelegramClient, Api } = require('telegram');
 const { StringSession } = require('telegram/sessions');
 const { NewMessage, Raw } = require('telegram/events');
+const { EditedMessage } = require('telegram/events/EditedMessage');
 const readline = require('readline');
 
 const config = require('./config');
@@ -22,6 +23,7 @@ const PIC_FORWARD_KINDS = {
     settingsKey: 'pic3Settings',
     what: 'QR ngân hàng VN',
     classify: (args) => Utils.classifyVnBankQrOpenAI(args),
+    lateAmount: true,
     acceptsText: true,
     textWhat: 'thông tin chuyển khoản ngân hàng VN',
     classifyText: (args) => Utils.classifyVnTransferInfoTextOpenAI(args),
@@ -50,6 +52,7 @@ class BankTransactionUserbot {
     this.forwardMirrorTtlMs = 2 * 60 * 60 * 1000; // TTL ~2h
     this.ratePending = new Map();
     this.picFwdQueues = new Map();
+    this.picFwdPending = new Map(); // pic3 thiếu số tiền: chờ edit / tin kế tiếp để sửa caption ở nhóm B
     /** Cache tên nhóm / user cho các lệnh list: key → { value, until } */
     this.nameCache = new Map();
     /** chat đích → thời điểm hết hạn: bỏ qua tin outgoing do pic3/pic4 vừa gửi (chống vòng A↔B) */
@@ -347,6 +350,14 @@ class BankTransactionUserbot {
       }
     }, new NewMessage({}));
 
+    this.client.addEventHandler(async (event) => {
+      try {
+        await this.handlePicFwdEditedMessage(event);
+      } catch (error) {
+        Utils.log(`❌ Lỗi xử lý tin edit (pic3): ${error.message}`);
+      }
+    }, new EditedMessage({}));
+
     // Lắng nghe reactions via Raw events
     this.client.addEventHandler(async (event) => {
       try {
@@ -626,7 +637,9 @@ class BankTransactionUserbot {
       await this.checkPic2Message(message);
 
       // Pic3 (QR ngân hàng VN) / Pic4 (bill chuyển khoản VND): nhóm A → nhóm B (không phụ thuộc replyEnabled)
-      await this.checkPicFwdMessages(message);
+      if (!(await this.checkPicFwdLateAmountText(message))) {
+        await this.checkPicFwdMessages(message);
+      }
 
       // Kiểm tra auto-forward / mirror reply 1/2/3 (không phụ thuộc vào replyEnabled)
       if (message.replyTo) {
@@ -1867,7 +1880,7 @@ Tin định dạng giao dịch ngân hàng không dùng làm biểu thức.
 /pic2 off all -1001234567890
 
 **Commands - Pic3 (QR ngân hàng VN nhóm A → nhóm B, 👑 admin):**
-/pic3 on [nhóm A] [nhóm B] [id1,id2,@user] [caption riêng] — Id được phép gửi ảnh ở nhóm A (cách nhau dấu phẩy, không dấu cách). AI xem ảnh là QR ngân hàng VN mới gửi sang B, caption = caption gốc + caption riêng + số thứ tự (#N, tự reset về 1 lúc 0h giờ Việt Nam). Pic3 cũng nhận tin **text** thông tin chuyển khoản (số TK + ngân hàng + tên chủ TK, giống tin /qr on tạo QR): AI xác nhận thì gửi lại nguyên văn + caption riêng + #N. Gửi xong bot thả tim ❤ vào tin ở nhóm A
+/pic3 on [nhóm A] [nhóm B] [id1,id2,@user] [caption riêng] — Id được phép gửi ảnh ở nhóm A (cách nhau dấu phẩy, không dấu cách). AI xem ảnh là QR ngân hàng VN mới gửi sang B, caption = caption gốc + caption riêng + số thứ tự (#N, tự reset về 1 lúc 0h giờ Việt Nam). Pic3 cũng nhận tin **text** thông tin chuyển khoản (số TK + ngân hàng + tên chủ TK, giống tin /qr on tạo QR): AI xác nhận thì gửi lại nguyên văn + caption riêng + #N. Nếu ảnh QR quên ghi số tiền: trong 20 giây (env PIC3_LATE_AMOUNT_SECONDS), người gửi edit caption ảnh hoặc nhắn tin kế tiếp có số tiền (vd 500k, 5tr, 1.500.000) thì bot tự sửa caption tin đã gửi ở nhóm B (giữ nguyên #N). Gửi xong bot thả tim ❤ vào tin ở nhóm A
 /pic3 add [nhóm A] [ruleId|số] [id1,id2,@user] — Thêm id vào rule đã có (giữ số thứ tự trong ngày)
 /pic3 del [nhóm A] [ruleId|số] [id1,id2,@user] — Bớt id khỏi rule
 /pic3 list [nhóm A] — Liệt kê rule
@@ -5975,6 +5988,9 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     await this.reactHeart(chatId, message.id);
 
     const sentId = Array.isArray(sentMessage) ? sentMessage[0]?.id : sentMessage?.id;
+    if (sentId && kind.lateAmount && !Utils.hasAmountInText(message.message || message.text || '')) {
+      await this.registerPicFwdPending(kindKey, message, chatId, rule, sentId, seq);
+    }
     if (sentId) {
       try {
         await this.triggerPic2ForForwardedPhotos(rule.destGroupId, [sentId]);
@@ -6018,6 +6034,95 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     Utils.saveSettings(this.settings);
     Utils.log(`${kind.emoji} ${kind.label} #${seq} (text): ${chatId}/${message.id} → ${rule.destGroupId}`);
     await this.reactHeart(chatId, message.id);
+  }
+
+  picFwdLateWindowMs() {
+    const sec = Number(process.env.PIC3_LATE_AMOUNT_SECONDS);
+    return (Number.isFinite(sec) && sec > 0 ? sec : 20) * 1000;
+  }
+
+  async registerPicFwdPending(kindKey, message, chatId, rule, destMessageId, seq) {
+    const sender = await this.resolvePic2Sender(message);
+    const senderId = sender ? Utils.normalizeUserId(sender.id) : null;
+    if (!senderId) return;
+    const entry = {
+      kindKey,
+      rule,
+      chatId: String(chatId),
+      sourceMessageId: message.id,
+      senderId,
+      destGroupId: rule.destGroupId,
+      destMessageId,
+      seq,
+      expiresAt: Date.now() + this.picFwdLateWindowMs(),
+    };
+    const key = `${entry.chatId}_${message.id}`;
+    this.picFwdPending.set(key, entry);
+    const timer = setTimeout(() => {
+      if (this.picFwdPending.get(key) === entry) this.picFwdPending.delete(key);
+    }, this.picFwdLateWindowMs() + 500);
+    if (timer.unref) timer.unref();
+  }
+
+  findPicFwdPending(chatId, predicate) {
+    const now = Date.now();
+    const alts = Utils.getAlternateGroupIds(chatId);
+    for (const [key, entry] of this.picFwdPending) {
+      if (entry.expiresAt <= now) {
+        this.picFwdPending.delete(key);
+        continue;
+      }
+      if (alts.includes(entry.chatId) && predicate(entry)) return { key, entry };
+    }
+    return null;
+  }
+
+  async applyPicFwdLateAmount(entry, originalText) {
+    const kind = this.picKind(entry.kindKey);
+    const caption = Utils.buildPic3Caption(originalText, entry.rule.caption, entry.seq);
+    try {
+      await this.client.editMessage(entry.destGroupId, { message: entry.destMessageId, text: caption });
+      Utils.log(
+        `${kind.emoji} ${kind.label} #${entry.seq}: bổ sung số tiền ${entry.chatId}/${entry.sourceMessageId} → ${entry.destGroupId}/${entry.destMessageId}`
+      );
+      return true;
+    } catch (error) {
+      if (!/MESSAGE_NOT_MODIFIED/i.test(String(error.message))) {
+        Utils.log(`❌ ${kind.label} không sửa được caption ở ${entry.destGroupId}: ${error.message}`);
+      }
+      return false;
+    }
+  }
+
+  async handlePicFwdEditedMessage(event) {
+    const message = event?.message;
+    if (!message || !this.picFwdPending.size) return;
+    const chatId = Utils.getMessageChatId(message);
+    if (!chatId) return;
+    const found = this.findPicFwdPending(chatId, (e) => e.sourceMessageId === message.id);
+    if (!found) return;
+    const text = String(message.message || message.text || '').trim();
+    if (!Utils.hasAmountInText(text)) return;
+    await this.applyPicFwdLateAmount(found.entry, text);
+  }
+
+  async checkPicFwdLateAmountText(message) {
+    if (!this.picFwdPending.size || Utils.hasPhoto(message)) return false;
+    const text = String(message.message || message.text || '').trim();
+    if (!Utils.hasAmountInText(text)) return false;
+    const chatId = Utils.getMessageChatId(message);
+    if (!chatId) return false;
+    const sender = await this.resolvePic2Sender(message);
+    const senderId = sender ? Utils.normalizeUserId(sender.id) : null;
+    if (!senderId) return false;
+    const replyToId = message.replyTo?.replyToMsgId;
+    const found = this.findPicFwdPending(chatId, (e) => {
+      if (e.senderId !== senderId) return false;
+      return replyToId == null || replyToId === e.sourceMessageId;
+    });
+    if (!found) return false;
+    this.picFwdPending.delete(found.key);
+    return this.applyPicFwdLateAmount(found.entry, text);
   }
 
   markPicFwdOutbound(destGroupId) {
