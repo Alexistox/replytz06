@@ -88,6 +88,22 @@ assert.strictEqual(Utils.parseVndAmount('500k'), 500000);
 assert.strictEqual(Utils.parseVndAmount('1,5tr'), 1500000);
 assert.strictEqual(Utils.parseVndAmount('1.500.000đ'), 1500000);
 assert.strictEqual(Utils.parseVndAmount('ok'), null);
+
+for (const [t, n] of [['两万盾', 20000], ['二万五', 25000], ['一百万', 1000000], ['五千', 5000], ['3万', 30000], ['1.5万', 15000], ['两万五千越南盾', 25000], ['一亿二千万', 120000000], ['三百二十万', 3200000], ['十万', 100000]]) {
+  assert.strictEqual(Utils.parseCnAmount(t).amount, n, t);
+  assert.strictEqual(Utils.parseVndAmount(t), n, t);
+  assert.strictEqual(Utils.hasAmountInText(t), true, t);
+}
+for (const t of ['万一', '一个', '第三', '二号', '你好', '一百', '十元']) {
+  assert.strictEqual(Utils.parseCnAmount(t), null, t);
+}
+assert.strictEqual(Utils.annotateCnAmount('两万盾'), '两万盾 (20,000)');
+assert.strictEqual(Utils.annotateCnAmount('ck 两万盾 nhé'), 'ck 两万盾 (20,000) nhé');
+assert.strictEqual(Utils.annotateCnAmount('20k 两万'), '20k 两万', 'đã có số thì giữ nguyên');
+assert.strictEqual(Utils.annotateCnAmount('stk 123456789 两万'), 'stk 123456789 两万 (20,000)');
+assert.strictEqual(Utils.annotateCnAmount('ok'), 'ok');
+assert.strictEqual(Utils.buildPic3Caption('两万盾', '', 3), '两万盾 (20,000)\n#3');
+assert.strictEqual(Utils.buildPic3Caption('两万盾', 'ghi chú', 3), '两万盾 (20,000)\nghi chú\n#3');
 const mkInfo = (o) => Utils.normalizeTransferInfo(o);
 const qrA = { id: 'a', info: mkInfo({ amount: 500000, account: '0123456789', name: 'Nguyễn Văn A', bank: 'Vietcombank' }) };
 const qrB = { id: 'b', info: mkInfo({ amount: 800000, account: '0123456789', name: 'NGUYEN VAN A', bank: 'VCB' }) };
@@ -191,6 +207,11 @@ const { PIC_FORWARD_KINDS, T } = new Function(
 
   await obj.checkPicFwdMessage('pic4', photo(40));
   assert.strictEqual(obj.picFwdPending.size, 0, 'pic4 không chờ số tiền');
+
+  const fc = files.length;
+  await obj.checkPicFwdMessage('pic3', photo(50, '两万盾'));
+  assert.strictEqual(files[fc].caption.startsWith('两万盾 (20,000)\nx\n#'), true, files[fc].caption);
+  assert.strictEqual(obj.picFwdPending.size, 0, 'chữ Hán có số tiền thì không chờ');
 
   // Pic3 ↔ Pic4 liên kết
   const origSaveLinks = Utils.savePicLinks;
