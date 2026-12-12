@@ -84,6 +84,30 @@ for (const t of ['', 'ok', 'quên số tiền', '/pic3 list', '12', '500', 'sau 
   assert.strictEqual(Utils.hasAmountInText(t), false, String(t));
 }
 
+assert.strictEqual(Utils.parseVndAmount('500k'), 500000);
+assert.strictEqual(Utils.parseVndAmount('1,5tr'), 1500000);
+assert.strictEqual(Utils.parseVndAmount('1.500.000đ'), 1500000);
+assert.strictEqual(Utils.parseVndAmount('ok'), null);
+const mkInfo = (o) => Utils.normalizeTransferInfo(o);
+const qrA = { id: 'a', info: mkInfo({ amount: 500000, account: '0123456789', name: 'Nguyễn Văn A', bank: 'Vietcombank' }) };
+const qrB = { id: 'b', info: mkInfo({ amount: 800000, account: '0123456789', name: 'NGUYEN VAN A', bank: 'VCB' }) };
+const qrC = { id: 'c', info: mkInfo({ amount: 500000, account: '9999888877', name: 'Tran B', bank: 'MB' }) };
+const qrD = { id: 'd', info: mkInfo({ account: '5555666677', name: 'Le C' }) };
+assert.strictEqual(Utils.pickMatchingQr(mkInfo({ amount: 500000, account: '0123456789', name: 'NGUYEN VAN A', bank: 'Ngân hàng TMCP Ngoại Thương Việt Nam Vietcombank' }), [qrA, qrB, qrC]).id, 'a');
+assert.strictEqual(Utils.pickMatchingQr(mkInfo({ amount: 800000, account: '0123***789' }), [qrA, qrB, qrC]).id, 'b', 'STK che một phần + số tiền');
+assert.strictEqual(Utils.pickMatchingQr(mkInfo({ account: '0123456789' }), [qrA, qrB]), null, 'cùng STK khác số tiền, bill không có số tiền → mơ hồ');
+assert.strictEqual(Utils.pickMatchingQr(mkInfo({ amount: 500000 }), [qrA, qrC]), null, 'chỉ có số tiền → không đủ');
+assert.strictEqual(Utils.pickMatchingQr(mkInfo({ amount: 500000, account: '1111222233' }), [qrA, qrC]), null, 'STK mâu thuẫn');
+assert.strictEqual(Utils.pickMatchingQr(mkInfo({ account: '5555666677' }), [qrD]).id, 'd', 'chỉ khớp STK vẫn đủ');
+assert.strictEqual(Utils.pickMatchingQr(mkInfo({ amount: 500000, name: 'Nguyen Van A' }), [qrA]).id, 'a', 'tên + số tiền đủ');
+const recs = [
+  { sourceGroupId: '-1001', destGroupId: '-1002', info: {}, createdAt: Date.now() },
+  { sourceGroupId: '-1001', destGroupId: '-1002', info: {}, createdAt: Date.now(), billedAt: 1 },
+  { sourceGroupId: '-1001', destGroupId: '-1009', info: {}, createdAt: Date.now() },
+  { sourceGroupId: '-1001', destGroupId: '-1002', info: {}, createdAt: Date.now() - 4 * 86400000 },
+];
+assert.strictEqual(Utils.getLinkedPicQrRecords(recs, '-1002', '-1001').length, 1);
+
 assert.strictEqual(typeof require('telegram/events/EditedMessage').EditedMessage, 'function');
 
 const fs = require('fs');
@@ -110,6 +134,7 @@ const { PIC_FORWARD_KINDS, T } = new Function(
     settings: {},
     picFwdQueues: new Map(),
     picFwdPending: new Map(),
+    picLinks: [],
     picFwdOutboundUntil: new Map(),
     processedMessages: new Map(),
     sendReply: async () => {},
@@ -167,6 +192,58 @@ const { PIC_FORWARD_KINDS, T } = new Function(
   await obj.checkPicFwdMessage('pic4', photo(40));
   assert.strictEqual(obj.picFwdPending.size, 0, 'pic4 không chờ số tiền');
 
+  // Pic3 ↔ Pic4 liên kết
+  const origSaveLinks = Utils.savePicLinks;
+  const origExtract = Utils.extractTransferInfoOpenAI;
+  Utils.savePicLinks = () => {};
+  const extractQueue = [];
+  Utils.extractTransferInfoOpenAI = async () => extractQueue.shift() || null;
+  const sendOpts = [];
+  const origSendFile = obj.client.sendFile;
+  obj.client.sendFile = async (to, o) => { sendOpts.push({ to, replyTo: o.replyTo }); return origSendFile(to, o); };
+  obj.picLinks = [];
+  obj.settings = {};
+  files.length = 0;
+  await obj.handlePicFwdCommand('pic3', ['on', '-1001', '-1002', '555'], 'c', 1);
+  await obj.handlePicFwdCommand('pic4', ['on', '-1002', '-1001', '555'], 'c', 1);
+
+  extractQueue.push(mkInfo({ amount: 500000, account: '0123456789', name: 'Nguyen Van A', bank: 'VCB' }));
+  await obj.checkPicFwdMessage('pic3', photo(100, '500k'));
+  extractQueue.push(mkInfo({ account: '9999888877', name: 'Tran B', bank: 'MB' }));
+  await obj.checkPicFwdMessage('pic3', photo(101, '800k'));
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(obj.picLinks.length, 2);
+  assert.strictEqual(obj.picLinks[1].info.amount, 800000, 'số tiền lấy từ caption nếu QR không có');
+
+  const billMsg = (id) => ({ id, message: '', media: { className: 'MessageMediaPhoto' }, chatId: -1002 });
+  extractQueue.push(mkInfo({ amount: 800000, account: '9999888877', name: 'TRAN B' }));
+  sendOpts.length = 0;
+  await obj.checkPicFwdMessage('pic4', billMsg(200));
+  assert.deepStrictEqual(sendOpts[0], { to: '-1001', replyTo: 101 }, 'bill reply đúng QR #2');
+  assert.ok(obj.picLinks[1].billedAt);
+
+  extractQueue.push(mkInfo({ amount: 800000, account: '9999888877' }));
+  await obj.checkPicFwdMessage('pic4', billMsg(201));
+  assert.strictEqual(sendOpts[1].replyTo, undefined, 'QR đã có bill → gửi thường');
+
+  extractQueue.push(mkInfo({ amount: 123 }));
+  await obj.checkPicFwdMessage('pic4', billMsg(202));
+  assert.strictEqual(sendOpts[2].replyTo, undefined, 'thiếu thông tin → gửi thường');
+  extractQueue.push(null);
+  await obj.checkPicFwdMessage('pic4', billMsg(203));
+  assert.strictEqual(sendOpts[3].replyTo, undefined, 'AI lỗi → gửi thường');
+  assert.strictEqual(sendOpts.length, 4);
+
+  extractQueue.push(mkInfo({ amount: 500000, account: '0123456789' }));
+  obj.client.sendFile = async (to, o) => {
+    if (o.replyTo) throw new Error('MESSAGE_ID_INVALID');
+    return origSendFile(to, o);
+  };
+  await obj.checkPicFwdMessage('pic4', billMsg(204));
+  assert.ok(!obj.picLinks[0].billedAt, 'reply lỗi → gửi lại không reply, không đánh dấu');
+
+  Utils.savePicLinks = origSaveLinks;
+  Utils.extractTransferInfoOpenAI = origExtract;
   Utils.log = origLog;
   Utils.saveSettings = origSave;
   console.log('pic3 tests OK');

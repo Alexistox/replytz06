@@ -1338,6 +1338,221 @@ class Utils {
     });
   }
 
+  // ================== PIC3 ↔ PIC4 LINK (QR → bill) ==================
+
+  static parseVndAmount(text) {
+    const t = String(text == null ? '' : text).trim().toLowerCase();
+    if (!t || t.startsWith('/')) return null;
+    const unit = t.match(/(?:^|[^\d])(\d+(?:[.,]\d+)?)\s*(k|tr|triệu|trieu|nghìn|nghin|ngàn|ngan|m)(?![\p{L}])/iu);
+    if (unit) {
+      const mult = /^(k|nghìn|nghin|ngàn|ngan)$/.test(unit[2]) ? 1e3 : 1e6;
+      const n = parseFloat(unit[1].replace(',', '.'));
+      return Number.isFinite(n) ? Math.round(n * mult) : null;
+    }
+    const compact = t.replace(/(\d)[ .,](?=\d{3}(?!\d))/g, '$1');
+    const m = compact.match(/\d{4,}/);
+    return m ? Number(m[0]) : null;
+  }
+
+  static normalizeVnName(name) {
+    return String(name == null ? '' : name)
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/gi, 'd')
+      .toUpperCase()
+      .replace(/[^A-Z ]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  static normalizeVnBank(bank) {
+    let b = Utils.normalizeVnName(bank)
+      .replace(/\b(NGAN HANG|NH|TMCP|BANK|CP|THUONG MAI CO PHAN)\b/g, ' ')
+      .replace(/\s+/g, '')
+      .trim();
+    const alias = {
+      VCB: 'VIETCOMBANK', MB: 'MBBANK', MBB: 'MBBANK', QUANDOI: 'MBBANK', TCB: 'TECHCOMBANK',
+      CTG: 'VIETINBANK', CONGTHUONG: 'VIETINBANK', STB: 'SACOMBANK', VPB: 'VPBANK', TPB: 'TPBANK',
+      AGB: 'AGRIBANK', LPB: 'LPBANK', LIENVIETPOSTBANK: 'LPBANK', LIENVIET: 'LPBANK', HDB: 'HDBANK',
+      EIB: 'EXIMBANK', SEA: 'SEABANK', NAB: 'NAMABANK', BAB: 'BACABANK', VIETCAPITALBANK: 'BVBANK',
+    };
+    if (alias[b]) return alias[b];
+    const canon = ['VIETCOMBANK','TECHCOMBANK','VIETINBANK','SACOMBANK','AGRIBANK','MBBANK','VPBANK','TPBANK','LPBANK','HDBANK','EXIMBANK','SEABANK','NAMABANK','BACABANK','BIDV','ACB','VIB','SHB','OCB','MSB','SCB','ABBANK','PVCOMBANK','BVBANK','KIENLONGBANK','VIETBANK','OCEANBANK','GPBANK','CBBANK','COOPBANK'];
+    const hit = canon.find((c) => b.includes(c));
+    if (hit) return hit;
+    const key = Object.keys(alias).find((k) => k.length >= 3 && b.includes(k));
+    return key ? alias[key] : b;
+  }
+
+  static normalizeTransferInfo(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    let amount = null;
+    if (typeof raw.amount === 'number' && Number.isFinite(raw.amount) && raw.amount > 0) {
+      amount = Math.round(raw.amount);
+    } else if (typeof raw.amount === 'string') {
+      const n = Number(raw.amount.replace(/[^\d]/g, ''));
+      if (n > 0) amount = n;
+    }
+    const account = raw.account == null ? '' : String(raw.account).replace(/[^\dXx*]/g, '').toUpperCase().replace(/X/g, '*');
+    const name = Utils.normalizeVnName(raw.name);
+    const bank = Utils.normalizeVnBank(raw.bank);
+    const info = {
+      amount,
+      account: /\d{4,}/.test(account) ? account : null,
+      name: name.length >= 3 ? name : null,
+      bank: bank || null,
+    };
+    return info.amount || info.account || info.name || info.bank ? info : null;
+  }
+
+  static accountsConsistent(a, b) {
+    if (a === b) return a.includes('*') ? null : 'exact';
+    const aMasked = a.includes('*');
+    const bMasked = b.includes('*');
+    if (aMasked === bMasked) return null;
+    const [masked, full] = aMasked ? [a, b] : [b, a];
+    const re = new RegExp(`^${masked.replace(/\*+/g, '\\d*')}$`);
+    return re.test(full) ? 'partial' : null;
+  }
+
+  static namesConsistent(a, b) {
+    if (a === b) return true;
+    const ta = a.split(' ');
+    const tb = b.split(' ');
+    const [small, big] = ta.length <= tb.length ? [ta, tb] : [tb, ta];
+    return small.length >= 2 && small.every((tok) => big.includes(tok));
+  }
+
+  /**
+   * So khớp thông tin bill với thông tin QR. Trả điểm (≥0) hoặc -1 nếu mâu thuẫn.
+   * Điểm: STK khớp +4 (một phần +2), tên +2, số tiền +2, ngân hàng +1.
+   */
+  static scoreTransferMatch(bill, qr) {
+    if (!bill || !qr) return -1;
+    let score = 0;
+    let accountHit = false;
+    if (bill.account && qr.account) {
+      const c = Utils.accountsConsistent(bill.account, qr.account);
+      if (!c) return -1;
+      score += c === 'exact' ? 4 : 2;
+      accountHit = true;
+    }
+    if (bill.amount && qr.amount) {
+      if (bill.amount !== qr.amount) return -1;
+      score += 2;
+    }
+    if (bill.name && qr.name) {
+      if (Utils.namesConsistent(bill.name, qr.name)) score += 2;
+      else if (!accountHit) return -1;
+    }
+    if (bill.bank && qr.bank) {
+      if (bill.bank === qr.bank) score += 1;
+      else if (!accountHit) return -1;
+    }
+    return score;
+  }
+
+  /** Chọn đúng một QR: điểm ≥ 4 và cao hơn hẳn các QR còn lại. */
+  static pickMatchingQr(billInfo, records, minScore = 4) {
+    const scored = (records || [])
+      .map((r) => ({ r, score: Utils.scoreTransferMatch(billInfo, r.info) }))
+      .filter((x) => x.score >= minScore)
+      .sort((a, b) => b.score - a.score);
+    if (!scored.length) return null;
+    if (scored.length > 1 && scored[1].score === scored[0].score) return null;
+    return scored[0].r;
+  }
+
+  static picLinksFile() {
+    const path = require('path');
+    return path.join(path.dirname(path.resolve(config.settingsFile)), 'pic-links.json');
+  }
+
+  static loadPicLinks(maxAgeMs = 72 * 3600 * 1000, now = Date.now()) {
+    try {
+      const f = Utils.picLinksFile();
+      if (!fs.existsSync(f)) return [];
+      const list = JSON.parse(fs.readFileSync(f, 'utf8'));
+      return Array.isArray(list) ? list.filter((r) => r && now - (r.createdAt || 0) < maxAgeMs) : [];
+    } catch (error) {
+      Utils.log(`⚠️ Không đọc được pic-links.json: ${error.message}`);
+      return [];
+    }
+  }
+
+  static savePicLinks(list, max = 500) {
+    try {
+      fs.writeFileSync(Utils.picLinksFile(), JSON.stringify(list.slice(-max)));
+    } catch (error) {
+      Utils.log(`⚠️ Không lưu được pic-links.json: ${error.message}`);
+    }
+  }
+
+  /** QR chưa có bill, do pic3 gửi A→B, ứng với pic4 gửi B→A (nhóm ngược nhau). */
+  static getLinkedPicQrRecords(links, pic4SourceGroupId, pic4DestGroupId, now = Date.now(), maxAgeMs = 72 * 3600 * 1000) {
+    if (!pic4SourceGroupId || !pic4DestGroupId) return [];
+    const aIds = Utils.getAlternateGroupIds(pic4DestGroupId);
+    const bIds = Utils.getAlternateGroupIds(pic4SourceGroupId);
+    return (links || []).filter(
+      (r) =>
+        r &&
+        !r.billedAt &&
+        r.info &&
+        now - (r.createdAt || 0) < maxAgeMs &&
+        aIds.includes(String(r.sourceGroupId)) &&
+        bIds.includes(String(r.destGroupId))
+    );
+  }
+
+  static async extractTransferInfoOpenAI({ apiKey, model, imageBuffer, mime, text, role, tag }) {
+    if (!apiKey) return null;
+    const who =
+      role === 'bill'
+        ? 'Đây là bill/biên lai chuyển khoản. Lấy thông tin NGƯỜI NHẬN (không phải người chuyển): số tài khoản người nhận, tên người nhận, ngân hàng người nhận, và số tiền chuyển.'
+        : 'Đây là thông tin/mã QR nhận chuyển khoản ngân hàng Việt Nam. Lấy thông tin của tài khoản NHẬN: số tài khoản, tên chủ tài khoản, ngân hàng, và số tiền nếu có. Dùng cả chữ hiển thị và nội dung mã QR nếu đọc được.';
+    const instruction = [
+      who,
+      'Chỉ trả JSON dạng {"amount": số nguyên VND hoặc null, "account": "chuỗi số tài khoản hoặc null (giữ dấu * nếu bị che)", "name": "tên hoặc null", "bank": "tên ngân hàng hoặc null"}.',
+      'Không đoán: không thấy rõ thì để null.',
+    ].join(' ');
+    const userContent = imageBuffer
+      ? [
+          { type: 'text', text: instruction },
+          {
+            type: 'image_url',
+            image_url: { url: `data:${mime || 'image/jpeg'};base64,${imageBuffer.toString('base64')}` },
+          },
+        ]
+      : `${instruction}\n\nTin nhắn:\n"""\n${String(text || '').trim()}\n"""`;
+    try {
+      const res = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        signal: AbortSignal.timeout(30000),
+        headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: model || 'gpt-4o-mini',
+          temperature: 0,
+          response_format: { type: 'json_object' },
+          messages: [
+            { role: 'system', content: 'Bạn chỉ trả JSON hợp lệ, không giải thích.' },
+            { role: 'user', content: userContent },
+          ],
+        }),
+      });
+      if (!res.ok) {
+        Utils.log(`❌ ${tag} extract HTTP ${res.status}`);
+        return null;
+      }
+      const data = await res.json();
+      let content = String(data?.choices?.[0]?.message?.content || '').trim();
+      content = content.replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+      return Utils.normalizeTransferInfo(JSON.parse(content));
+    } catch (error) {
+      Utils.log(`❌ ${tag} extract lỗi: ${error.message}`);
+      return null;
+    }
+  }
+
   // ================== COPYALL / NEWCOPY ==================
 
   static makeCopyWatermarkKey(sourceId, destId) {
