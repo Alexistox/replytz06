@@ -76,4 +76,97 @@ assert.strictEqual(rr.counterDate, '2026-12-12');
 assert.strictEqual(Utils.nextPicFwdSeq(rr, d1), 7);
 assert.strictEqual(Utils.nextPicFwdSeq(rr, d2), 1, 'qua 0h VN reset');
 assert.strictEqual(Utils.picFwdCounterToday(rr, d2), 0);
-console.log('pic3 tests OK');
+
+for (const t of ['500k', 'ck 5tr nhé', '1.500.000', '1,500,000đ', '20 000', '300000', '2 triệu', '150 nghìn', '100K']) {
+  assert.strictEqual(Utils.hasAmountInText(t), true, t);
+}
+for (const t of ['', 'ok', 'quên số tiền', '/pic3 list', '12', '500', 'sau 3 phút', null]) {
+  assert.strictEqual(Utils.hasAmountInText(t), false, String(t));
+}
+
+const fs = require('fs');
+const config = require('./config');
+const src = fs.readFileSync(require.resolve('./index.js'), 'utf8');
+const kindsSrc = src.slice(src.indexOf('const PIC_FORWARD_KINDS'), src.indexOf('class BankTransactionUserbot'));
+const bodySrc = src.slice(src.indexOf('  picKind(kindKey)'), src.indexOf('  rateChatId(message)'));
+const Api = { messages: { SendReaction: function (a) { Object.assign(this, a); } }, ReactionEmoji: function (a) { Object.assign(this, a); } };
+const { PIC_FORWARD_KINDS, T } = new Function(
+  'Utils', 'config', 'Api', 'Buffer', 'require',
+  `${kindsSrc}\nreturn { PIC_FORWARD_KINDS, T: class T {${bodySrc}} };`
+)(Utils, config, Api, Buffer, require);
+
+(async () => {
+  const origLog = Utils.log;
+  const origSave = Utils.saveSettings;
+  Utils.log = () => {};
+  config.openaiApiKey = config.openaiApiKey || 'test';
+  Utils.saveSettings = () => true;
+  const files = [];
+  const edits = [];
+  let sender = 555n;
+  const obj = Object.assign(new T(), {
+    settings: {},
+    picFwdQueues: new Map(),
+    picFwdPending: new Map(),
+    picFwdOutboundUntil: new Map(),
+    processedMessages: new Map(),
+    sendReply: async () => {},
+    triggerPic2ForForwardedPhotos: async () => {},
+    getMeCached: async () => ({ id: 1n }),
+    resolvePic2Sender: async () => ({ id: sender }),
+    client: {
+      downloadMedia: async () => Buffer.from('img'),
+      sendFile: async (to, o) => { files.push({ to, caption: o.caption }); return { id: 900 + files.length }; },
+      editMessage: async (to, o) => { edits.push({ to, ...o }); },
+      invoke: async () => {},
+      getInputEntity: async () => ({}),
+    },
+  });
+  PIC_FORWARD_KINDS.pic3.classify = async () => true;
+  PIC_FORWARD_KINDS.pic4.classify = async () => true;
+  await obj.handlePicFwdCommand('pic3', ['on', '-1001', '-1002', '555', 'x'], 'c', 1);
+  await obj.handlePicFwdCommand('pic4', ['on', '-1001', '-1003', '555'], 'c', 1);
+  const photo = (id, caption = '') => ({ id, message: caption, media: { className: 'MessageMediaPhoto' }, chatId: -1001 });
+  const text = (id, t, extra = {}) => ({ id, message: t, chatId: -1001, ...extra });
+  const edited = (m) => ({ message: m });
+
+  await obj.checkPicFwdMessage('pic3', photo(10, '500k'));
+  assert.strictEqual(obj.picFwdPending.size, 0, 'có số tiền thì không chờ');
+
+  await obj.checkPicFwdMessage('pic3', photo(11));
+  assert.strictEqual(files[1].caption, 'x\n#2');
+  assert.strictEqual(obj.picFwdPending.size, 1);
+  await obj.handlePicFwdEditedMessage(edited(photo(11, 'chưa có tiền')));
+  assert.strictEqual(edits.length, 0, 'edit không có số tiền thì bỏ qua');
+  await obj.handlePicFwdEditedMessage(edited(photo(11, '2tr')));
+  assert.deepStrictEqual(edits[0], { to: '-1002', message: 902, text: '2tr\nx\n#2' });
+
+  assert.strictEqual(await obj.checkPicFwdLateAmountText(text(12, '3tr')), true, 'tin kế tiếp có số tiền');
+  assert.deepStrictEqual(edits[1], { to: '-1002', message: 902, text: '3tr\nx\n#2' });
+  assert.strictEqual(obj.picFwdPending.size, 0);
+  assert.strictEqual(await obj.checkPicFwdLateAmountText(text(13, '4tr')), false, 'đã đóng mục chờ');
+
+  await obj.checkPicFwdMessage('pic3', photo(20));
+  sender = 777n;
+  assert.strictEqual(await obj.checkPicFwdLateAmountText(text(21, '5tr')), false, 'người gửi khác');
+  sender = 555n;
+  assert.strictEqual(await obj.checkPicFwdLateAmountText(text(22, '5tr', { replyTo: { replyToMsgId: 999 } })), false, 'reply tin khác');
+  assert.strictEqual(await obj.checkPicFwdLateAmountText(text(23, 'ok')), false, 'không có số tiền');
+  assert.strictEqual(await obj.checkPicFwdLateAmountText(text(24, '5tr', { replyTo: { replyToMsgId: 20 } })), true, 'reply đúng ảnh');
+
+  await obj.checkPicFwdMessage('pic3', photo(30));
+  const entry = [...obj.picFwdPending.values()][0];
+  entry.expiresAt = Date.now() - 1;
+  const n = edits.length;
+  assert.strictEqual(await obj.checkPicFwdLateAmountText(text(31, '6tr')), false, 'quá hạn');
+  await obj.handlePicFwdEditedMessage(edited(photo(30, '6tr')));
+  assert.strictEqual(edits.length, n);
+
+  await obj.checkPicFwdMessage('pic4', photo(40));
+  assert.strictEqual(obj.picFwdPending.size, 0, 'pic4 không chờ số tiền');
+
+  Utils.log = origLog;
+  Utils.saveSettings = origSave;
+  console.log('pic3 tests OK');
+  process.exit(0);
+})().catch((e) => { console.error(e); process.exit(1); });
