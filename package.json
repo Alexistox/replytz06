@@ -8,6 +8,7 @@
     "dev": "nodemon --node-options=\"--env-file=.env\" index.js",
     "test": "node test.js",
     "test-pic3": "node test-pic3.js",
+    "test-storage": "node test-storage.js",
     "test-ai": "node test-ai.js",
     "test-duplicate": "node test-duplicate.js",
     "control": "node control-cli.js"
@@ -18,6 +19,7 @@
     "jpeg-js": "^0.4.4",
     "jsqr": "^1.4.0",
     "mathjs": "^14.9.1",
+    "mongodb": "^7.10.0",
     "path": "^0.12.7",
     "pngjs": "^7.0.0",
     "telegram": "^2.22.2"

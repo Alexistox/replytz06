@@ -2,6 +2,7 @@ const http = require('http');
 const { URL } = require('url');
 const config = require('./config');
 const Utils = require('./utils');
+const Storage = require('./storage');
 const Ai = require('./ai');
 
 /**
@@ -89,6 +90,7 @@ async function handleRequest(bot, token, req, res) {
       ai: Ai.describeAiSetup(bot?.settings),
       aiEnabledChats: listAiEnabledChats(bot),
       uptimeSec: Math.floor(process.uptime()),
+      mongo: Storage.status(),
     });
     return;
   }
