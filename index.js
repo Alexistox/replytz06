@@ -6010,6 +6010,10 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       linked.billId = Array.isArray(sentMessage) ? sentMessage[0]?.id : sentMessage?.id;
       Utils.savePicLinks(this.picLinks);
       Utils.log(`🔗 ${kind.label} #${seq}: bill reply QR ${linked.sourceGroupId}/${linked.sourceMessageId} (#${linked.seq})`);
+      const emoji = this.picLinkReaction();
+      if (emoji) {
+        this.reactHeart(Number(linked.sourceGroupId), linked.sourceMessageId, emoji).catch(() => {});
+      }
     }
 
     Utils.commitPicFwdSeq(rule, seq);
@@ -6080,6 +6084,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
   }
 
   async recordPicLink(rule, chatId, message, destMessageId, seq, { buffer, mime, text } = {}) {
+    const captionAmount = Utils.parseVndAmount(message.message || message.text || '');
     const record = {
       id: `${rule.id}_${destMessageId}`,
       ruleId: rule.id,
@@ -6088,14 +6093,17 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       sourceMessageId: message.id,
       destMessageId,
       seq,
-      captionAmount: Utils.parseVndAmount(message.message || message.text || ''),
-      info: null,
+      captionAmount,
+      info: { amount: captionAmount || null, account: null, name: null, bank: null },
       createdAt: Date.now(),
       billedAt: null,
     };
     this.picLinks.push(record);
     Utils.savePicLinks(this.picLinks);
-    const info = await Utils.extractTransferInfoOpenAI({
+    Utils.savePicDebugImage('qr', buffer, mime, `${chatId}_${message.id}`);
+
+    const qr = buffer ? Utils.decodeVietQr(buffer) : null;
+    const ai = await Utils.extractTransferInfoOpenAI({
       apiKey: config.openaiApiKey,
       model: config.openaiModel,
       imageBuffer: buffer,
@@ -6104,17 +6112,27 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       role: 'qr',
       tag: 'Pic3',
     });
-    if (!info) {
-      Utils.log(`⚠️ Pic3 #${seq}: không đọc được thông tin QR để liên kết bill`);
-      return;
+    const captionNow = record.captionAmount;
+    record.info = Utils.mergeQrInfo({ ai, qr, captionAmount: captionNow });
+    record.qrDecoded = !!qr;
+    if (qr && qr.amount && captionNow && qr.amount !== captionNow) {
+      Utils.log(`⚠️ Pic3 #${seq}: số tiền caption ${captionNow} khác mã QR ${qr.amount}, lấy theo caption`);
     }
-    record.info = { ...info, amount: info.amount || record.captionAmount || null };
     Utils.savePicLinks(this.picLinks);
+    Utils.log(
+      `🔎 Pic3 #${seq}: QR ${qr ? 'đọc được mã' : 'không đọc được mã'}, AI ${ai ? 'ok' : 'null'} → ` +
+        `tiền=${record.info.amount || '-'} stk=${record.info.account ? Utils.maskAccount(record.info.account) : '-'} ` +
+        `tên=${record.info.name || '-'} nh=${record.info.bank || '-'}`
+    );
   }
 
   async resolvePicQrLink(rule, chatId, buffer, mime) {
     const candidates = Utils.getLinkedPicQrRecords(this.picLinks, chatId, rule.destGroupId);
-    if (!candidates.length) return null;
+    if (!candidates.length) {
+      Utils.log('ℹ️ Pic4: không có QR pic3 nào đang chờ bill, gửi không reply');
+      return null;
+    }
+    Utils.savePicDebugImage('bill', buffer, mime, `${chatId}`);
     const info = await Utils.extractTransferInfoOpenAI({
       apiKey: config.openaiApiKey,
       model: config.openaiModel,
@@ -6123,10 +6141,20 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       role: 'bill',
       tag: 'Pic4',
     });
-    if (!info) return null;
+    if (!info) {
+      Utils.log(`ℹ️ Pic4: AI không đọc được thông tin bill (${candidates.length} QR chờ), gửi không reply`);
+      return null;
+    }
     const record = Utils.pickMatchingQr(info, candidates);
+    const billDesc =
+      `tiền=${info.amount || '-'} stk=${info.account ? Utils.maskAccount(info.account) : '-'} ` +
+      `tên=${info.name || '-'} nh=${info.bank || '-'}`;
     if (!record) {
-      Utils.log(`ℹ️ Pic4: không xác định được QR tương ứng (${candidates.length} QR chờ), gửi không reply`);
+      Utils.log(
+        `ℹ️ Pic4: không xác định được QR tương ứng (${candidates.length} QR chờ), gửi không reply | bill ${billDesc} | điểm ${Utils.describeMatchScores(info, candidates)}`
+      );
+    } else {
+      Utils.log(`🔎 Pic4: bill ${billDesc} khớp QR #${record.seq} | điểm ${Utils.describeMatchScores(info, candidates)}`);
     }
     return record;
   }
@@ -6136,7 +6164,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     const amount = Utils.parseVndAmount(originalText);
     if (!record || !amount) return;
     record.captionAmount = amount;
-    if (record.info && !record.info.amount) record.info.amount = amount;
+    record.info = { ...(record.info || { account: null, name: null, bank: null }), amount };
     Utils.savePicLinks(this.picLinks);
   }
 
@@ -6240,18 +6268,22 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     return Utils.getAlternateGroupIds(chatId).some((gid) => (this.picFwdOutboundUntil.get(gid) || 0) > now);
   }
 
-  async reactHeart(chatId, messageId) {
+  async reactHeart(chatId, messageId, emoticon = '❤') {
     try {
       await this.client.invoke(
         new Api.messages.SendReaction({
           peer: await this.client.getInputEntity(chatId),
           msgId: messageId,
-          reaction: [new Api.ReactionEmoji({ emoticon: '❤' })],
+          reaction: [new Api.ReactionEmoji({ emoticon })],
         })
       );
     } catch (error) {
-      Utils.log(`⚠️ Không thả tim được ${chatId}/${messageId}: ${error.message}`);
+      Utils.log(`⚠️ Không thả react ${emoticon} được ${chatId}/${messageId}: ${error.message}`);
     }
+  }
+
+  picLinkReaction() {
+    return process.env.PIC_LINK_REACTION === undefined ? '👌' : process.env.PIC_LINK_REACTION.trim();
   }
 
   rateChatId(message) {

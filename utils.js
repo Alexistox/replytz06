@@ -1412,6 +1412,11 @@ class Utils {
     if (!t || t.startsWith('/')) return null;
     const cn = Utils.parseCnAmount(t);
     if (cn) return cn.amount;
+    const shorthand = t.match(/(?:^|[^\d])(\d+)\s*(k|tr|triệu|trieu|nghìn|nghin|ngàn|ngan|m)(\d{1,3})(?!\d)(?![\p{L}])/iu);
+    if (shorthand) {
+      const mult = /^(k|nghìn|nghin|ngàn|ngan)$/.test(shorthand[2]) ? 1e3 : 1e6;
+      return Math.round(Number(shorthand[1]) * mult + (Number(shorthand[3]) / 10 ** shorthand[3].length) * mult);
+    }
     const unit = t.match(/(?:^|[^\d])(\d+(?:[.,]\d+)?)\s*(k|tr|triệu|trieu|nghìn|nghin|ngàn|ngan|m)(?![\p{L}])/iu);
     if (unit) {
       const mult = /^(k|nghìn|nghin|ngàn|ngan)$/.test(unit[2]) ? 1e3 : 1e6;
@@ -1474,10 +1479,21 @@ class Utils {
     return info.amount || info.account || info.name || info.bank ? info : null;
   }
 
+  /** Hai chuỗi khác nhau đúng một ký tự (sai/thiếu/thừa một chữ số do AI đọc ảnh). */
+  static editDistanceAtMostOne(a, b) {
+    if (Math.abs(a.length - b.length) > 1 || a === b) return false;
+    let i = 0;
+    while (i < a.length && i < b.length && a[i] === b[i]) i++;
+    if (a.length === b.length) return a.slice(i + 1) === b.slice(i + 1);
+    const [long, short] = a.length > b.length ? [a, b] : [b, a];
+    return long.slice(i + 1) === short.slice(i);
+  }
+
   static accountsConsistent(a, b) {
     if (a === b) return a.includes('*') ? null : 'exact';
     const aMasked = a.includes('*');
     const bMasked = b.includes('*');
+    if (!aMasked && !bMasked && a.length >= 8 && b.length >= 8 && Utils.editDistanceAtMostOne(a, b)) return 'near';
     if (aMasked === bMasked) return null;
     const [masked, full] = aMasked ? [a, b] : [b, a];
     const re = new RegExp(`^${masked.replace(/\*+/g, '\\d*')}$`);
@@ -1496,44 +1512,187 @@ class Utils {
    * So khớp thông tin bill với thông tin QR. Trả điểm (≥0) hoặc -1 nếu mâu thuẫn.
    * Điểm: STK khớp +4 (một phần +2), tên +2, số tiền +2, ngân hàng +1.
    */
-  static scoreTransferMatch(bill, qr) {
-    if (!bill || !qr) return -1;
+  static matchTransferDetail(bill, qr) {
+    if (!bill || !qr) return { score: -1, amountHit: false };
     let score = 0;
     let accountHit = false;
+    let amountHit = false;
     if (bill.account && qr.account) {
       const c = Utils.accountsConsistent(bill.account, qr.account);
-      if (!c) return -1;
+      if (!c) return { score: -1, amountHit };
       score += c === 'exact' ? 4 : 2;
-      accountHit = true;
+      accountHit = c !== 'near';
     }
     if (bill.amount && qr.amount) {
-      if (bill.amount !== qr.amount) return -1;
+      if (bill.amount !== qr.amount) return { score: -1, amountHit };
       score += 2;
+      amountHit = true;
     }
     if (bill.name && qr.name) {
       if (Utils.namesConsistent(bill.name, qr.name)) score += 2;
-      else if (!accountHit) return -1;
+      else if (!accountHit) return { score: -1, amountHit };
     }
     if (bill.bank && qr.bank) {
       if (bill.bank === qr.bank) score += 1;
-      else if (!accountHit) return -1;
+      else if (!accountHit) return { score: -1, amountHit };
     }
-    return score;
+    return { score, amountHit };
   }
 
-  /** Chọn đúng một QR: điểm ≥ 4 và cao hơn hẳn các QR còn lại. */
-  static pickMatchingQr(billInfo, records, minScore = 4) {
-    const scored = (records || [])
-      .map((r) => ({ r, score: Utils.scoreTransferMatch(billInfo, r.info) }))
-      .filter((x) => x.score >= minScore)
-      .sort((a, b) => b.score - a.score);
-    if (!scored.length) return null;
-    if (scored.length > 1 && scored[1].score === scored[0].score) return null;
-    return scored[0].r;
+  static scoreTransferMatch(bill, qr) {
+    return Utils.matchTransferDetail(bill, qr).score;
+  }
+
+  /**
+   * Chọn đúng một QR. Tầng 1: điểm ≥ 4 và cao hơn hẳn. Tầng 2 (không QR nào đủ điểm): đúng một QR gần đây
+   * trùng số tiền và không mâu thuẫn.
+   */
+  static pickMatchingQr(billInfo, records, minScore = 4, now = Date.now(), amountOnlyMaxAgeMs = 12 * 3600 * 1000) {
+    const rows = (records || []).map((r) => ({ r, ...Utils.matchTransferDetail(billInfo, r.info) }));
+    const top = rows.filter((x) => x.score >= minScore).sort((a, b) => b.score - a.score);
+    if (top.length) {
+      if (top.length > 1 && top[1].score === top[0].score) return null;
+      return top[0].r;
+    }
+    const byAmount = rows.filter((x) => x.amountHit && x.score >= 0 && now - (x.r.createdAt || 0) < amountOnlyMaxAgeMs);
+    return byAmount.length === 1 ? byAmount[0].r : null;
+  }
+
+  static describeMatchScores(billInfo, records) {
+    return (records || [])
+      .map((r) => `#${r.seq}:${Utils.matchTransferDetail(billInfo, r.info).score}`)
+      .join(' ');
+  }
+
+  static VIETQR_BANKS = {
+    '970436': 'VIETCOMBANK', '970415': 'VIETINBANK', '970418': 'BIDV', '970405': 'AGRIBANK',
+    '970422': 'MBBANK', '970407': 'TECHCOMBANK', '970416': 'ACB', '970432': 'VPBANK',
+    '970423': 'TPBANK', '970403': 'SACOMBANK', '970437': 'HDBANK', '970441': 'VIB',
+    '970443': 'SHB', '970448': 'OCB', '970426': 'MSB', '970431': 'EXIMBANK',
+    '970440': 'SEABANK', '970429': 'SCB', '970425': 'ABBANK', '970419': 'NCB',
+    '970428': 'NAMABANK', '970449': 'LPBANK', '970452': 'KIENLONGBANK', '970454': 'BVBANK',
+    '970438': 'BAOVIETBANK', '970409': 'BACABANK', '970412': 'PVCOMBANK', '970414': 'OCEANBANK',
+    '970430': 'PGBANK', '970400': 'SAIGONBANK', '970446': 'COOPBANK', '970433': 'VIETBANK',
+    '970427': 'VIETABANK', '970444': 'CBBANK', '970406': 'DONGABANK', '970408': 'GPBANK',
+    '970424': 'SHINHAN', '970457': 'WOORI', '970458': 'UOB', '970421': 'VRB',
+    '970434': 'INDOVINA', '970456': 'IBK', '546034': 'CAKE', '546035': 'UBANK', '963388': 'TIMO',
+  };
+
+  static parseEmvTlv(str) {
+    const out = {};
+    let i = 0;
+    const s = String(str || '');
+    while (i + 4 <= s.length) {
+      const tag = s.slice(i, i + 2);
+      const len = Number(s.slice(i + 2, i + 4));
+      if (!Number.isInteger(len) || i + 4 + len > s.length) return null;
+      out[tag] = s.slice(i + 4, i + 4 + len);
+      i += 4 + len;
+    }
+    return out;
+  }
+
+  /** Payload VietQR/EMV → { amount, account, bank, name } hoặc null nếu không phải VietQR. */
+  static parseVietQrPayload(payload) {
+    const root = Utils.parseEmvTlv(String(payload || '').trim());
+    if (!root) return null;
+    const acct = root['38'] ? Utils.parseEmvTlv(root['38']) : null;
+    if (!acct || !/^A000000727/i.test(acct['00'] || '')) return null;
+    const member = acct['01'] ? Utils.parseEmvTlv(acct['01']) : null;
+    if (!member) return null;
+    const bin = member['00'] || '';
+    const account = String(member['01'] || '').replace(/[^\dA-Za-z]/g, '');
+    const amount = root['54'] ? Math.round(Number(root['54'])) : null;
+    const name = root['59'] ? Utils.normalizeVnName(root['59']) : '';
+    const info = {
+      amount: Number.isFinite(amount) && amount > 0 ? amount : null,
+      account: account.length >= 4 ? account.toUpperCase() : null,
+      name: name.length >= 3 ? name : null,
+      bank: Utils.VIETQR_BANKS[bin] || null,
+      bin: bin || null,
+    };
+    return info.account || info.amount ? info : null;
+  }
+
+  /** Giải mã mã QR trong ảnh (jpeg/png) → chuỗi payload hoặc null. */
+  static decodeQrText(buffer) {
+    try {
+      const jsQR = require('jsqr');
+      let img = null;
+      if (buffer[0] === 0xff && buffer[1] === 0xd8) {
+        img = require('jpeg-js').decode(buffer, { useTArray: true, formatAsRGBA: true, maxMemoryUsageInMB: 512 });
+      } else if (buffer[0] === 0x89 && buffer[1] === 0x50) {
+        img = require('pngjs').PNG.sync.read(buffer);
+      } else {
+        return null;
+      }
+      const run = (data, w, h) => jsQR(new Uint8ClampedArray(data), w, h, { inversionAttempts: 'attemptBoth' });
+      let hit = run(img.data, img.width, img.height);
+      if (!hit && img.width > 900) {
+        const f = Math.ceil(img.width / 900);
+        const w = Math.floor(img.width / f);
+        const h = Math.floor(img.height / f);
+        const small = new Uint8ClampedArray(w * h * 4);
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) {
+            const src = (y * f * img.width + x * f) * 4;
+            const dst = (y * w + x) * 4;
+            small[dst] = img.data[src];
+            small[dst + 1] = img.data[src + 1];
+            small[dst + 2] = img.data[src + 2];
+            small[dst + 3] = 255;
+          }
+        }
+        hit = jsQR(small, w, h, { inversionAttempts: 'attemptBoth' });
+      }
+      return hit && hit.data ? hit.data : null;
+    } catch (_error) {
+      return null;
+    }
+  }
+
+  static decodeVietQr(buffer) {
+    const text = Utils.decodeQrText(buffer);
+    return text ? Utils.parseVietQrPayload(text) : null;
+  }
+
+  /** Gộp thông tin QR: số tiền ưu tiên caption, STK/ngân hàng ưu tiên mã QR, tên lấy từ AI. Luôn trả object. */
+  static mergeQrInfo({ ai, qr, captionAmount }) {
+    return {
+      amount: captionAmount || (qr && qr.amount) || (ai && ai.amount) || null,
+      account: (qr && qr.account) || (ai && ai.account) || null,
+      name: (ai && ai.name) || (qr && qr.name) || null,
+      bank: (qr && qr.bank) || (ai && ai.bank) || null,
+    };
+  }
+
+  static maskAccount(account) {
+    const a = String(account || '');
+    return a.length <= 4 ? a : `${'*'.repeat(a.length - 4)}${a.slice(-4)}`;
+  }
+
+  static savePicDebugImage(tag, buffer, mime, meta = '') {
+    if (process.env.PIC_LINK_DEBUG !== '1' || !buffer) return;
+    try {
+      const path = require('path');
+      const dir = path.join(path.dirname(Utils.picLinksFile()), 'pic-debug');
+      fs.mkdirSync(dir, { recursive: true });
+      const cutoff = Date.now() - 7 * 86400000;
+      for (const f of fs.readdirSync(dir)) {
+        const fp = path.join(dir, f);
+        if (fs.statSync(fp).mtimeMs < cutoff) fs.unlinkSync(fp);
+      }
+      const ext = String(mime || 'image/jpeg').split('/')[1] || 'jpg';
+      const safe = String(meta).replace(/[^\w.-]/g, '_');
+      fs.writeFileSync(path.join(dir, `${Date.now()}_${tag}_${safe}.${ext}`), buffer);
+    } catch (_error) {
+      /* debug only */
+    }
   }
 
   static picLinksFile() {
     const path = require('path');
+    if (process.env.PIC_LINKS_FILE) return path.resolve(process.env.PIC_LINKS_FILE);
     return path.join(path.dirname(path.resolve(config.settingsFile)), 'pic-links.json');
   }
 
