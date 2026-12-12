@@ -39,6 +39,7 @@ class MongoStorage {
 
   // files: { settings: '/path/settings.json', 'pic-links': '/path/pic-links.json' }
   async init(files, { collection } = {}) {
+    if (this.client) await this.client.close().catch(() => {});
     this.reset();
     this.files = files || {};
 
