@@ -1,6 +1,7 @@
 const { TelegramClient, Api } = require('telegram');
 const { StringSession } = require('telegram/sessions');
-const { NewMessage, EditedMessage, Raw } = require('telegram/events');
+const { NewMessage, Raw } = require('telegram/events');
+const { EditedMessage } = require('telegram/events/EditedMessage');
 const readline = require('readline');
 
 const config = require('./config');

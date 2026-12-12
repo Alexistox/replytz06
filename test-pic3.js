@@ -84,6 +84,8 @@ for (const t of ['', 'ok', 'quên số tiền', '/pic3 list', '12', '500', 'sau 
   assert.strictEqual(Utils.hasAmountInText(t), false, String(t));
 }
 
+assert.strictEqual(typeof require('telegram/events/EditedMessage').EditedMessage, 'function');
+
 const fs = require('fs');
 const config = require('./config');
 const src = fs.readFileSync(require.resolve('./index.js'), 'utf8');
