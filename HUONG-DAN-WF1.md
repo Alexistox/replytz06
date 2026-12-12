@@ -1,47 +1,115 @@
-# WF1 — Điều khiển bot khác + sửa thời gian giao dịch
+# WF1 / WF2 / WF3
 
-## Cấu hình bot
+Ba workflow **khác nhau**, mỗi cái một bot riêng.
 
-Trong chat với userbot (admin):
+**Quyền:** `/wf*` (và `/cc`) chỉ theo **admin/chủ Telegram của đúng nhóm** đang gõ lệnh. Không dùng quyền admin bot cục bộ (`adminUsers` / PERMANENT_ADMIN). Trong DM thì người đang chat với userbot.
 
-```text
-/wfbot @ten_bot
-```
-
-hoặc
+## WF1 — sửa thời gian **không giây**
 
 ```text
-/wfbot <chatId>
-```
-
-## Chạy
-
-```text
+/wf1bot @bot_A
 /wf1 on
 ```
 
-Bot sẽ:
+`151126-18:34:26` → chỉnh thành `15/11/2026 18:34` (bỏ giây).
 
-1. Vào bot đã cấu hình, gửi `/start`
-2. Bấm **button đầu tiên**
-3. Bấm **button thứ 2**
-4. Bấm **Tài khoản còn hạn**
-5. **Liệt kê** các button tài khoản trong chat này → bạn chọn (gõ `1` hoặc tên button)
-6. Bấm **Chỉnh sửa giao dịch** → **Chỉnh giao dịch**
-7. Lặp từng giao dịch:
-   - Đọc `Nội dung:` (lấy ngày giờ) và `Thời gian:`
-   - Hỗ trợ compact trong Nội dung: `151126-18:34:26` = **15/11/2026 18:34** (DDMMYY-HH:mm:ss, **bỏ giây** khi chỉnh)
-   - Trùng (và không còn giây) → bỏ qua
-   - Khác / còn giây → chỉnh mục thời gian (gửi `dd/mm/yyyy HH:mm`)
-   - Sau khi chỉnh: **chờ tin mới** → **Quay lại** → **Quay lại** lần nữa → về list
-   - Hết trang: bấm button **loạt giao dịch tiếp theo**
-   - Báo cáo từng bước trong chat
-8. Dừng khi không còn GD lệch / còn giây (và hết trang)
+## WF3 — giống WF1 nhưng **có giây**
 
-Hủy giữa chừng: `/wf1 off`
+```text
+/wf3bot @bot_C
+/wf3 on
+```
 
-## Lưu ý
+`151126-18:34:26` → chỉnh thành `15/11/2026 18:34:26` (giữ giây).
 
-- Userbot phải từng chat / Start với bot đích (không bị chặn).
-- Tên button khớp gần đúng tiếng Việt; nếu bot đích đổi nhãn, báo để chỉnh regex.
-- Phần chỉnh thời gian giả định bot có button liên quan “thời gian” / “chỉnh” rồi nhận tin nhắn text.
+Luồng chung WF1/WF3: `/start` → button 1 → 2 → **user chọn còn hạn hoặc hết hạn** → chọn TK → chỉnh giao dịch → đồng bộ Thời gian theo Nội dung → Quay lại → chờ bảng mới → Quay lại. Quét nhiều trang đến khi hết GD lệch.
+
+### `/wf1` + list Cộng/Trừ → pha B WF4
+
+Khi gửi **`/wf1` kèm list** `N. Cộng|Trừ` + `/bdsd …` **có SĐT**, bot **không** chạy WF1 quét mù — vào **pha B của WF4** (logic WF1 + `/bdsd` trên bot B):
+
+1. Chọn TK theo SĐT (còn hạn → hết hạn)
+2. Tìm GD theo số tiền trong `/bdsd`
+3. Dòng **Trừ** → đổi loại + Quay lại
+4. Sửa giờ theo Nội dung
+
+Cần đã `/wf4bot @A @B`. Tin này **không** bị WF2/WF4 hearing nhận.
+
+```text
+/wf1
+1. Cộng
+/bdsd 0363… …
+2. Trừ
+/bdsd 0363… …
+```
+
+Hủy: `/wf1 off` hoặc `/wf3 off`
+
+## WF2 — gửi lần lượt list `/bdsd` lên bot khác
+
+```text
+/wf2bot @bot_B
+```
+
+Rồi dán list (mỗi dòng một lệnh):
+
+```text
+/bdsd 0931582074 Abc112112@ LUONG VAN NAM 28830381 2500000 GD: chuyen tien tra no GD 6319A7KD3QX9M2TF 121126-08:14:22
+/bdsd 0931582074 Abc112112@ DO DUY NHUAN 26754321 1200000 GD: IB LUONG VAN NAM CHUYEN KHOAN GD 6319H2PZ8WL4N6RC 121126-15:42:09
+```
+
+Hoặc:
+
+```text
+/wf2
+```
+
+rồi dán list ở tin tiếp theo; hoặc `/wf2` + list trong cùng một tin.
+
+Userbot gửi **từng** `/bdsd` lên bot WF2, chờ reply rồi mới gửi dòng kế.
+
+Hủy: `/wf2 off`
+
+## WF4 — gửi `/bdsd` lên bot A, chỉnh trên bot B
+
+Bot tạo GD qua `/bdsd` luôn ra **Cộng**. WF4: gửi từng lệnh lên **A**, rồi trên **B** sửa thời gian (như WF1, không giây). Dòng nhãn **Trừ** thêm bước đổi Cộng → Trừ.
+
+```text
+/wf4bot @BotTaoBdsd @BankAoGiaRe_Bot
+/wf4 on
+```
+
+**Chế độ ON liên tục** đến `/wf4 off`:
+1. `/wf4 on` → dán list/mục (chưa đụng B)
+2. Gửi hết batch lên **A**
+3. **Pha B** = logic WF1 + `/bdsd` trên bot B (chọn TK theo SĐT → Trừ → sửa giờ)
+4. Xong batch vẫn ON — dán tiếp (đang bận thì xếp hàng)
+5. Lỗi pha B: `/phab` chạy lại chỉ B; hoặc `/wf1` + list (cùng path pha B)
+
+```text
+1. Cộng
+/bdsd …
+```
+rồi sau đó dán tiếp:
+```text
+2. Trừ
+/bdsd …
+```
+
+**Không** chạy WF2 và WF4 cùng một chat.
+
+Lỗi pha B (không thấy GD / sửa giờ…)? Chạy lại **chỉ B**, không gửi A:
+
+```text
+/phab
+```
+
+Hoặc dán lại list kèm lệnh:
+
+```text
+/phab
+1. Trừ
+/bdsd …
+```
+
+Tắt: `/wf4 off`

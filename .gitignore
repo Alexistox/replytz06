@@ -92,4 +92,7 @@ typings/
 .Spotlight-V100
 .Trashes
 ehthumbs.db
-Thumbs.db 
+Thumbs.db
+
+# Pic3↔Pic4 link data
+pic-links.json
