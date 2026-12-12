@@ -1178,19 +1178,86 @@ class Utils {
     rule.counterDate = Utils.vnDateKey(now);
   }
 
+  static hasUnitAmountInText(text) {
+    const t = String(text == null ? '' : text).trim();
+    if (!t || t.startsWith('/')) return false;
+    return /(^|[^\d])\d+(?:[.,]\d+)?\s*(?:k|tr|triệu|trieu|nghìn|nghin|ngàn|ngan|vnd|vnđ|đ|m)(?![\p{L}])/iu.test(t);
+  }
+
   static hasAmountInText(text) {
     const t = String(text == null ? '' : text).trim();
     if (!t || t.startsWith('/')) return false;
-    if (/(^|[^\d])\d+(?:[.,]\d+)?\s*(?:k|tr|triệu|trieu|nghìn|nghin|ngàn|ngan|vnd|vnđ|đ|m)(?![\p{L}])/iu.test(t)) {
-      return true;
-    }
+    if (Utils.hasUnitAmountInText(t)) return true;
+    if (Utils.parseCnAmount(t)) return true;
     const compact = t.replace(/(\d)[ .,](?=\d{3}(?!\d))/g, '$1');
     return /\d{4,}/.test(compact);
   }
 
+  /** Đọc số tiền viết bằng chữ Hán (两万盾, 二万五, 3万, 1.5万, 五千...). Trả { amount, start, end } hoặc null. */
+  static parseCnAmount(text) {
+    const t = String(text == null ? '' : text);
+    if (!t || t.trim().startsWith('/')) return null;
+    const re = /(?:\d+(?:\.\d+)?|[零〇一二两俩三四五六七八九十百千万亿])+(?:越南盾|盾|元|块|塊)?/gu;
+    const digit = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 俩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+    const unit = { 十: 10, 百: 100, 千: 1000, 万: 10000, 亿: 100000000 };
+    let m;
+    while ((m = re.exec(t)) !== null) {
+      const body = m[0].replace(/(?:越南盾|盾|元|块|塊)$/u, '');
+      if (!/[千万亿]/u.test(body)) continue;
+      let total = 0;
+      let sec = 0;
+      let num = 0;
+      let hasNum = false;
+      let lastUnit = 0;
+      let ok = true;
+      for (const tok of body.match(/\d+(?:\.\d+)?|[零〇一二两俩三四五六七八九十百千万亿]/gu)) {
+        if (tok in digit) {
+          num = digit[tok];
+          hasNum = true;
+        } else if (/^\d/.test(tok)) {
+          num = parseFloat(tok);
+          hasNum = true;
+        } else if (tok === '十' || tok === '百' || tok === '千') {
+          if (!hasNum && tok !== '十') { ok = false; break; }
+          sec += (hasNum ? num : 1) * unit[tok];
+          num = 0;
+          hasNum = false;
+          lastUnit = unit[tok];
+        } else {
+          if (!hasNum && sec === 0) { ok = false; break; }
+          sec += num;
+          total += sec * unit[tok];
+          sec = 0;
+          num = 0;
+          hasNum = false;
+          lastUnit = unit[tok];
+        }
+      }
+      if (!ok) continue;
+      if (hasNum) {
+        if (lastUnit >= 100 && Number.isInteger(num) && num < 10) sec += (num * lastUnit) / 10;
+        else sec += num;
+      }
+      total += sec;
+      const amount = Math.round(total);
+      if (!Number.isFinite(amount) || amount <= 0) continue;
+      return { amount, start: m.index, end: m.index + m[0].length };
+    }
+    return null;
+  }
+
+  /** Caption có số tiền chữ Hán mà chưa có số kèm đơn vị → chú thêm "(20,000)" ngay sau cụm chữ. */
+  static annotateCnAmount(text) {
+    const t = String(text == null ? '' : text);
+    if (!t || Utils.hasUnitAmountInText(t)) return t;
+    const hit = Utils.parseCnAmount(t);
+    if (!hit) return t;
+    return `${t.slice(0, hit.end)} (${hit.amount.toLocaleString('en-US')})${t.slice(hit.end)}`;
+  }
+
   static buildPic3Caption(original, custom, seq, maxLen = 1024) {
     const tail = `#${seq}`;
-    const head = [original, custom]
+    const head = [Utils.annotateCnAmount(String(original || '').trim()), custom]
       .map((s) => String(s || '').trim())
       .filter(Boolean)
       .join('\n');
@@ -1343,6 +1410,8 @@ class Utils {
   static parseVndAmount(text) {
     const t = String(text == null ? '' : text).trim().toLowerCase();
     if (!t || t.startsWith('/')) return null;
+    const cn = Utils.parseCnAmount(t);
+    if (cn) return cn.amount;
     const unit = t.match(/(?:^|[^\d])(\d+(?:[.,]\d+)?)\s*(k|tr|triệu|trieu|nghìn|nghin|ngàn|ngan|m)(?![\p{L}])/iu);
     if (unit) {
       const mult = /^(k|nghìn|nghin|ngàn|ngan)$/.test(unit[2]) ? 1e3 : 1e6;
