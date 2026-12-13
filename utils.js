@@ -1496,7 +1496,12 @@ class Utils {
     const aMasked = a.includes('*');
     const bMasked = b.includes('*');
     if (!aMasked && !bMasked && a.length >= 8 && b.length >= 8 && Utils.editDistanceAtMostOne(a, b)) return 'near';
-    if (aMasked === bMasked) return null;
+    if (!aMasked && !bMasked) {
+      // Bill chỉ hiện vài số cuối (AI trả "0068" không kèm dấu *) so với STK đầy đủ từ mã QR
+      const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+      if (/^\d+$/.test(short) && short.length >= 3 && short.length < long.length && long.endsWith(short)) return 'partial';
+      return null;
+    }
     const [masked, full] = aMasked ? [a, b] : [b, a];
     const re = new RegExp(`^${masked.replace(/\*+/g, '\\d*')}$`);
     return re.test(full) ? 'partial' : null;
@@ -1534,7 +1539,8 @@ class Utils {
       if (Utils.namesConsistent(bill.name, qr.name)) score += 2;
       else if (!accountHit) return { score: -1, amountHit };
     }
-    if (bill.bank && qr.bank) {
+    const genericBank = (v) => /NAPAS|CHUYENNHANH/.test(v);
+    if (bill.bank && qr.bank && !genericBank(bill.bank) && !genericBank(qr.bank)) {
       if (bill.bank === qr.bank) score += 1;
       else if (!accountHit) return { score: -1, amountHit };
     }
