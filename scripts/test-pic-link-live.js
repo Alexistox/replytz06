@@ -53,6 +53,7 @@ const QRS = [
   { id: 4, who: 'dung', qrAmount: null, caption: '1tr2', captionAmount: 1200000 },
   { id: 5, who: 'hoa', qrAmount: null, caption: '300k' },
   { id: 6, who: 'binh', qrAmount: null, caption: '300k' },
+  { id: 7, who: 'chau', qrAmount: null, caption: '450k' },
 ];
 // Bill: về QR nào (expect), hoặc null nếu không có QR tương ứng
 const fmt = (n) => n.toLocaleString('en-US').replace(/,/g, '.') + ' VND';
@@ -65,6 +66,7 @@ const BILLS = [
   { id: 6, expect: 6, who: 'binh', amount: 300000, accountView: 'full', nameView: 'plain' },
   { id: 7, expect: null, who: 'dung', amount: 777000, accountView: 'full', nameView: 'accent' },
   { id: 8, expect: null, who: 'lan', amount: 300000, accountView: 'full', nameView: 'accent' },
+  { id: 9, expect: 7, who: 'chau', amount: 450000, accountView: 'tail', nameView: 'accent', channel: 'Chuyển nhanh NAPAS 247' },
 ];
 
 const stripAccents = (s) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'd').toUpperCase();
@@ -89,7 +91,8 @@ const stripAccents = (s) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').r
       amountText: fmt(b.amount),
       sender: 'NGUYEN VAN KHACH',
       name: b.nameView === 'plain' ? stripAccents(p.name) : p.name,
-      account: b.accountView === 'masked' ? `${'*'.repeat(p.account.length - 4)}${p.account.slice(-4)}` : p.account,
+      channel: b.channel,
+      account: b.accountView === 'tail' ? p.account.slice(-4) : b.accountView === 'masked' ? `${'*'.repeat(p.account.length - 4)}${p.account.slice(-4)}` : p.account,
       bank: p.bankBill,
     });
   }

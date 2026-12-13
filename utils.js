@@ -1457,7 +1457,8 @@ class Utils {
     const hit = canon.find((c) => b.includes(c));
     if (hit) return hit;
     const key = Object.keys(alias).find((k) => k.length >= 3 && b.includes(k));
-    return key ? alias[key] : b;
+    if (key) return alias[key];
+    return /NAPAS|CHUYENNHANH/.test(b) ? '' : b;
   }
 
   static normalizeTransferInfo(raw) {
@@ -1559,7 +1560,12 @@ class Utils {
     const rows = (records || []).map((r) => ({ r, ...Utils.matchTransferDetail(billInfo, r.info) }));
     const top = rows.filter((x) => x.score >= minScore).sort((a, b) => b.score - a.score);
     if (top.length) {
-      if (top.length > 1 && top[1].score === top[0].score) return null;
+      const tied = top.filter((x) => x.score === top[0].score);
+      if (tied.length > 1) {
+        const key = (r) => [r.info?.account, r.info?.name, r.info?.bank, r.info?.amount].join('|');
+        if (tied.some((x) => key(x.r) !== key(tied[0].r))) return null;
+        return tied.map((x) => x.r).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0) || (b.seq || 0) - (a.seq || 0))[0];
+      }
       return top[0].r;
     }
     const byAmount = rows.filter((x) => x.amountHit && x.score >= 0 && now - (x.r.createdAt || 0) < amountOnlyMaxAgeMs);
@@ -1746,7 +1752,7 @@ class Utils {
     if (!apiKey) return null;
     const who =
       role === 'bill'
-        ? 'Đây là bill/biên lai chuyển khoản. Lấy thông tin NGƯỜI NHẬN (không phải người chuyển): số tài khoản người nhận, tên người nhận, ngân hàng người nhận, và số tiền chuyển.'
+        ? 'Đây là bill/biên lai chuyển khoản. Lấy thông tin NGƯỜI NHẬN (không phải người chuyển): số tài khoản người nhận, tên người nhận, ngân hàng người nhận (tên ngân hàng ghi cạnh/trong khối người nhận, ví dụ MB Bank, Vietcombank), và số tiền chuyển. NAPAS, "Chuyển nhanh NAPAS 247", Napas là kênh chuyển tiền, KHÔNG phải ngân hàng: không dùng làm bank, nếu không thấy ngân hàng của người nhận thì để null. Số tài khoản: ghi đúng các chữ số nhìn thấy; nếu chỉ hiện vài số cuối thì thêm dấu * phía trước các số bị ẩn.'
         : 'Đây là thông tin/mã QR nhận chuyển khoản ngân hàng Việt Nam. Lấy thông tin của tài khoản NHẬN: số tài khoản, tên chủ tài khoản, ngân hàng, và số tiền nếu có. Dùng cả chữ hiển thị và nội dung mã QR nếu đọc được.';
     const instruction = [
       who,

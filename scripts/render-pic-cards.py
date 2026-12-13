@@ -35,6 +35,7 @@ for card in spec["cards"]:
             ("Người nhận", card["name"]),
             ("Số tài khoản", card["account"]),
             ("Ngân hàng", card["bank"]),
+            *([("Hình thức", card["channel"])] if card.get("channel") else []),
             ("Nội dung", card.get("memo", "chuyen tien")),
             ("Mã giao dịch", "FT26346" + str(card["id"]).zfill(6)),
         ]
