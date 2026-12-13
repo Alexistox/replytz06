@@ -1457,7 +1457,8 @@ class Utils {
     const hit = canon.find((c) => b.includes(c));
     if (hit) return hit;
     const key = Object.keys(alias).find((k) => k.length >= 3 && b.includes(k));
-    return key ? alias[key] : b;
+    if (key) return alias[key];
+    return /NAPAS|CHUYENNHANH/.test(b) ? '' : b;
   }
 
   static normalizeTransferInfo(raw) {
@@ -1746,7 +1747,7 @@ class Utils {
     if (!apiKey) return null;
     const who =
       role === 'bill'
-        ? 'Đây là bill/biên lai chuyển khoản. Lấy thông tin NGƯỜI NHẬN (không phải người chuyển): số tài khoản người nhận, tên người nhận, ngân hàng người nhận, và số tiền chuyển.'
+        ? 'Đây là bill/biên lai chuyển khoản. Lấy thông tin NGƯỜI NHẬN (không phải người chuyển): số tài khoản người nhận, tên người nhận, ngân hàng người nhận (tên ngân hàng ghi cạnh/trong khối người nhận, ví dụ MB Bank, Vietcombank), và số tiền chuyển. NAPAS, "Chuyển nhanh NAPAS 247", Napas là kênh chuyển tiền, KHÔNG phải ngân hàng: không dùng làm bank, nếu không thấy ngân hàng của người nhận thì để null. Số tài khoản: ghi đúng các chữ số nhìn thấy; nếu chỉ hiện vài số cuối thì thêm dấu * phía trước các số bị ẩn.'
         : 'Đây là thông tin/mã QR nhận chuyển khoản ngân hàng Việt Nam. Lấy thông tin của tài khoản NHẬN: số tài khoản, tên chủ tài khoản, ngân hàng, và số tiền nếu có. Dùng cả chữ hiển thị và nội dung mã QR nếu đọc được.';
     const instruction = [
       who,

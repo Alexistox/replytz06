@@ -107,6 +107,9 @@ assert.strictEqual(Utils.accountsConsistent('0068', '0123456780068'), 'partial',
 assert.strictEqual(Utils.accountsConsistent('0123456780068', '0068'), 'partial');
 assert.strictEqual(Utils.accountsConsistent('0069', '0123456780068'), null);
 assert.strictEqual(Utils.accountsConsistent('68', '0123456780068'), null, 'đuôi quá ngắn');
+assert.strictEqual(Utils.normalizeVnBank('Chuyển nhanh NAPAS 247'), '', 'NAPAS là kênh, không phải ngân hàng');
+assert.strictEqual(Utils.normalizeVnBank('NAPAS'), '');
+assert.strictEqual(Utils.normalizeVnBank('MB Bank'), 'MBBANK');
 {
   const qr20 = { amount: 20000, account: '0123456780068', name: 'TRINH THI NHAT NU', bank: 'MBBANK' };
   const qr22 = { amount: 20000, account: '0123456785070', name: 'TRANG THI DIEN', bank: 'MBBANK' };
