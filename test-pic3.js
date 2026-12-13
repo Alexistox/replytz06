@@ -103,6 +103,19 @@ assert.strictEqual(Utils.accountsConsistent('9999888877', '9999888878'), 'near')
 assert.strictEqual(Utils.accountsConsistent('9999888877', '9999888897'), 'near');
 assert.strictEqual(Utils.accountsConsistent('9999888877', '9999877777'), null);
 assert.strictEqual(Utils.accountsConsistent('12345', '12346'), null, 'quá ngắn thì không dung sai');
+assert.strictEqual(Utils.accountsConsistent('0068', '0123456780068'), 'partial', 'bill chỉ hiện đuôi STK không có dấu *');
+assert.strictEqual(Utils.accountsConsistent('0123456780068', '0068'), 'partial');
+assert.strictEqual(Utils.accountsConsistent('0069', '0123456780068'), null);
+assert.strictEqual(Utils.accountsConsistent('68', '0123456780068'), null, 'đuôi quá ngắn');
+{
+  const qr20 = { amount: 20000, account: '0123456780068', name: 'TRINH THI NHAT NU', bank: 'MBBANK' };
+  const qr22 = { amount: 20000, account: '0123456785070', name: 'TRANG THI DIEN', bank: 'MBBANK' };
+  const recs = [{ seq: 20, info: qr20, createdAt: Date.now() }, { seq: 22, info: qr22, createdAt: Date.now() }];
+  const b1 = { amount: 20000, account: '0068', name: 'TRINH THI NHAT NU', bank: 'MBBANK' };
+  assert.strictEqual(Utils.pickMatchingQr(b1, recs).seq, 20, 'bill đuôi 0068 khớp QR #20');
+  const b2 = { amount: 20000, account: '5070', name: 'TRANG THI DIEN', bank: 'NAPAS' };
+  assert.strictEqual(Utils.pickMatchingQr(b2, recs).seq, 22, 'bank NAPAS chung chung không gây mâu thuẫn');
+}
 assert.ok(Utils.scoreTransferMatch({ account: '999988877', amount: 300000, name: 'TRAN VAN BINH' }, { account: '9999888877', amount: 300000, name: 'TRAN VAN BINH' }) >= 4);
 assert.strictEqual(Utils.scoreTransferMatch({ account: '999988877', amount: 300000, name: 'LE C' }, { account: '9999888877', amount: 300000, name: 'TRAN VAN BINH' }), -1, 'sai số TK gần giống nhưng khác tên → loại');
 
