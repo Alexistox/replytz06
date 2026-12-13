@@ -404,6 +404,15 @@ const { PIC_FORWARD_KINDS, T } = new Function(
   assert.strictEqual(Utils.pickMatchingQr(bill, recs2, 4, 3000), null, 'QR khác STK cùng đuôi: vẫn không đoán');
   assert.strictEqual(Utils.pickMatchingQr(bill, [...recs, other], 4, 3000).seq, 29);
 }
+{
+  const qr = { amount: 20000, account: 'VQRQAEEAE0068', name: 'TRINH THI NHAT NU', bank: 'MBBANK' };
+  const ok = (bill) => Utils.matchTransferDetail(bill, qr).score;
+  assert.ok(ok({ amount: 20000, account: '0867417913', name: 'TRINH THI NHAT NU', bank: 'MBBANK' }) >= 4, 'STK trên ảnh khác mã QR chứa chữ: vẫn khớp theo tên/bank/tiền');
+  assert.ok(ok({ amount: 20000, account: '0068', name: 'TRINH THI NHAT NU', bank: 'NAPAS' }) >= 4);
+  assert.ok(ok({ amount: 20000, name: 'TRINH THI NHAT NU' }) >= 4);
+  assert.strictEqual(ok({ amount: 20000, account: '0867417913', name: 'LE VAN A', bank: 'MBBANK' }), -1, 'khác tên thì không khớp');
+  assert.strictEqual(ok({ amount: 30000, account: '0867417913', name: 'TRINH THI NHAT NU', bank: 'MBBANK' }), -1, 'khác tiền thì không khớp');
+}
 console.log('pic3 tests OK');
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });
