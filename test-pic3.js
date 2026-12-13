@@ -394,6 +394,16 @@ const { PIC_FORWARD_KINDS, T } = new Function(
   Utils.extractTransferInfoOpenAI = origExtract;
   Utils.log = origLog;
   Utils.saveSettings = origSave;
-  console.log('pic3 tests OK');
+  {
+  const info = { amount: 20000, account: '1234567890068', name: 'TRINH THI NHAT NU', bank: 'MBBANK' };
+  const bill = { amount: 20000, account: '0068', name: 'TRINH THI NHAT NU', bank: 'MBBANK' };
+  const recs = [{ seq: 20, createdAt: 1000, info }, { seq: 29, createdAt: 2000, info: { ...info } }];
+  assert.strictEqual(Utils.pickMatchingQr(bill, recs, 4, 3000).seq, 29, 'QR trùng hệt nhau: chọn QR mới nhất');
+  const other = { seq: 30, createdAt: 2500, info: { ...info, account: '9990000068', name: 'LE VAN A' } };
+  const recs2 = [{ seq: 20, createdAt: 1000, info }, { seq: 29, createdAt: 2000, info: { ...info, account: '5550000068' } }];
+  assert.strictEqual(Utils.pickMatchingQr(bill, recs2, 4, 3000), null, 'QR khác STK cùng đuôi: vẫn không đoán');
+  assert.strictEqual(Utils.pickMatchingQr(bill, [...recs, other], 4, 3000).seq, 29);
+}
+console.log('pic3 tests OK');
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });
