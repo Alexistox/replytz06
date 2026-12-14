@@ -377,6 +377,12 @@ class BankTransactionUserbot {
           Utils.log(`🔍 [RAW-EVENT] ${event.className}:`, JSON.stringify(event, null, 2));
         }
 
+        if (event.className === 'UpdateDeleteChannelMessages') {
+          await this.handlePicFwdDeleted(`-100${event.channelId}`, event.messages);
+        } else if (event.className === 'UpdateDeleteMessages') {
+          await this.handlePicFwdDeleted(null, event.messages);
+        }
+
         // Filter cho UpdateMessageReactions (chính)
         if (event.className === 'UpdateMessageReactions') {
           await this.handleMessageReaction(event);
@@ -6061,6 +6067,10 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     await this.reactHeart(chatId, message.id);
 
     const sentId = Array.isArray(sentMessage) ? sentMessage[0]?.id : sentMessage?.id;
+    if (sentId) {
+      Utils.recordPicFwdSent(rule, { seq, destMessageId: sentId, sourceGroupId: chatId, sourceMessageId: message.id });
+      Utils.saveSettings(this.settings);
+    }
     if (sentId && kind.recordLink) {
       this.recordPicLink(rule, chatId, message, sentId, seq, { buffer, mime }).catch((error) =>
         Utils.log(`⚠️ ${kind.label}: không lưu liên kết QR: ${error.message}`)
@@ -6115,6 +6125,10 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     await this.reactHeart(chatId, message.id);
 
     const sentTextId = Array.isArray(sentText) ? sentText[0]?.id : sentText?.id;
+    if (sentTextId) {
+      Utils.recordPicFwdSent(rule, { seq, destMessageId: sentTextId, sourceGroupId: chatId, sourceMessageId: message.id });
+      Utils.saveSettings(this.settings);
+    }
     if (sentTextId && kind.recordLink) {
       this.recordPicLink(rule, chatId, message, sentTextId, seq, { text }).catch((error) =>
         Utils.log(`⚠️ ${kind.label}: không lưu liên kết QR: ${error.message}`)
@@ -6295,6 +6309,53 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     if (!found) return false;
     this.picFwdPending.delete(found.key);
     return this.applyPicFwdLateAmount(found.entry, text);
+  }
+
+  /**
+   * Tin Pic3/Pic4 bị xoá (ở nhóm B hoặc tin gốc ở nhóm A): giải phóng số để tin sau lấp chỗ trống.
+   * chatId = null với UpdateDeleteMessages (không biết chat): chỉ khớp nhóm thường (không phải kênh/siêu nhóm).
+   */
+  async handlePicFwdDeleted(chatId, messageIds) {
+    const ids = new Set((messageIds || []).map((n) => Number(n)));
+    if (!ids.size) return;
+    const inChat = (groupId) =>
+      chatId == null ? !String(groupId).startsWith('-100') : Utils.getAlternateGroupIds(groupId).includes(String(chatId));
+    let changed = false;
+    let linksChanged = false;
+    for (const kind of Object.values(PIC_FORWARD_KINDS)) {
+      const bySource = this.settings[kind.settingsKey] || {};
+      for (const rules of Object.values(bySource)) {
+        for (const rule of Array.isArray(rules) ? rules : []) {
+          if (!Array.isArray(rule.sent) || !rule.sent.length) continue;
+          const fromDest = inChat(rule.destGroupId)
+            ? Utils.releasePicFwdSeq(rule, (e) => ids.has(Number(e.destMessageId)))
+            : null;
+          const fromSource = fromDest
+            ? null
+            : Utils.releasePicFwdSeq(rule, (e) => inChat(e.sourceGroupId) && ids.has(Number(e.sourceMessageId)));
+          const entry = fromDest || fromSource;
+          if (!entry) continue;
+          changed = true;
+          Utils.log(
+            `🗑️ ${kind.label} #${entry.seq}: tin ${fromDest ? 'ở nhóm đích' : 'gốc'} bị xoá → số ${entry.seq} được dùng lại cho tin sau`
+          );
+          const idx = this.picLinks.findIndex((r) => r.ruleId === rule.id && r.destMessageId === entry.destMessageId);
+          if (idx >= 0) {
+            this.picLinks.splice(idx, 1);
+            linksChanged = true;
+          }
+          if (fromSource) {
+            try {
+              await this.client.deleteMessages(rule.destGroupId, [entry.destMessageId], { revoke: true });
+            } catch (error) {
+              Utils.log(`⚠️ ${kind.label}: không xoá được tin ${entry.destMessageId} ở ${rule.destGroupId}: ${error.message}`);
+            }
+          }
+        }
+      }
+    }
+    if (changed) Utils.saveSettings(this.settings);
+    if (linksChanged) Utils.savePicLinks(this.picLinks);
   }
 
   markPicFwdOutbound(destGroupId) {

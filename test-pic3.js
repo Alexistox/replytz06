@@ -413,6 +413,35 @@ const { PIC_FORWARD_KINDS, T } = new Function(
   assert.strictEqual(ok({ amount: 20000, account: '0867417913', name: 'LE VAN A', bank: 'MBBANK' }), -1, 'khác tên thì không khớp');
   assert.strictEqual(ok({ amount: 30000, account: '0867417913', name: 'TRINH THI NHAT NU', bank: 'MBBANK' }), -1, 'khác tiền thì không khớp');
 }
+{
+  const day = Date.parse('2026-12-14T05:00:00Z');
+  const rule = { counter: 0 };
+  const send = (destId, now = day) => {
+    const seq = Utils.nextPicFwdSeq(rule, now);
+    Utils.commitPicFwdSeq(rule, seq, now);
+    Utils.recordPicFwdSent(rule, { seq, destMessageId: destId, sourceGroupId: '-100A', sourceMessageId: destId + 1000 }, now);
+    return seq;
+  };
+  const del = (destId, now = day) => Utils.releasePicFwdSeq(rule, (e) => e.destMessageId === destId, now);
+  assert.deepStrictEqual([send(1), send(2), send(3), send(4), send(5)], [1, 2, 3, 4, 5]);
+  assert.strictEqual(del(3).seq, 3);
+  assert.deepStrictEqual(rule.freeSeqs, [3]);
+  assert.strictEqual(send(6), 3, 'xoá giữa: tin mới lấp số trống');
+  assert.strictEqual(send(7), 6, 'hết chỗ trống thì nối tiếp số lớn nhất');
+  del(7); del(2); del(5);
+  assert.deepStrictEqual(rule.freeSeqs, [2, 5, 6]);
+  assert.strictEqual(send(8), 2, 'nhiều số trống: lấy số nhỏ nhất');
+  assert.strictEqual(send(9), 5);
+  assert.strictEqual(send(10), 6);
+  assert.strictEqual(send(11), 7, 'xoá tin cuối rồi gửi: nối tiếp bình thường');
+  assert.strictEqual(del(999), null, 'tin không có trong nhật ký');
+  assert.strictEqual(Utils.releasePicFwdSeq(rule, (e) => e.sourceMessageId === 1011).seq, 7, 'xoá theo tin gốc');
+  const nextDay = day + 24 * 3600 * 1000;
+  assert.strictEqual(del(4, nextDay), null, 'ngày mới: bỏ qua tin ngày cũ');
+  assert.strictEqual(Utils.nextPicFwdSeq(rule, nextDay), 1, 'ngày mới: đếm lại từ 1');
+  Utils.commitPicFwdSeq(rule, 1, nextDay);
+  assert.deepStrictEqual([rule.counter, rule.freeSeqs, rule.sent], [1, undefined, undefined]);
+}
 console.log('pic3 tests OK');
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });
