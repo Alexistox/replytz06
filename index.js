@@ -660,7 +660,8 @@ class BankTransactionUserbot {
       // Máy tính /cal toàn bot (độc lập reply giao dịch; chỉ kết quả + quote tin gốc)
       if (this.settings.calEnabled && messageText.trim() && !Utils.isTransactionMessage(messageText)) {
         const calBlocked =
-          this.settings.calAdminOnly === true && !this.isOwnerOrAdmin(message);
+          (this.settings.calPersonalOnly === true && String(chatId).startsWith('-')) ||
+          (this.settings.calAdminOnly === true && !this.isOwnerOrAdmin(message));
         if (!calBlocked) {
           const calResult = Utils.tryEvaluateCal(messageText);
           if (calResult.ok) {
@@ -1270,6 +1271,18 @@ class BankTransactionUserbot {
         await this.handleCalCommand(['on'], chatId, messageId);
         break;
 
+      case '/calonp':
+        if (!this.isOwnerOrAdmin(originalMessage)) {
+          await this.sendReply(
+            chatId,
+            messageId,
+            '❌ Chỉ admin mới có thể sử dụng lệnh này'
+          );
+          return;
+        }
+        await this.handleCalCommand(['onp'], chatId, messageId);
+        break;
+
       case '/caloff':
         if (!this.isOwnerOrAdmin(originalMessage)) {
           await this.sendReply(
@@ -1660,11 +1673,16 @@ class BankTransactionUserbot {
     if (this.settings.calAdminOnly !== true) {
       this.settings.calAdminOnly = false;
     }
+    if (this.settings.calPersonalOnly !== true) {
+      this.settings.calPersonalOnly = false;
+    }
 
     if (args.length === 0) {
       const calOn = this.settings.calEnabled ? 'BẬT' : 'TẮT';
       const who =
-        this.settings.calEnabled && this.settings.calAdminOnly
+        this.settings.calEnabled && this.settings.calPersonalOnly
+          ? '**chỉ chat cá nhân** với userbot, ai nhắn riêng cũng được tính (nhóm/kênh không tính)'
+          : this.settings.calEnabled && this.settings.calAdminOnly
           ? '**chỉ admin** mới gửi biểu thức được tính'
           : this.settings.calEnabled
             ? '**mọi người** gửi biểu thức đều được tính'
@@ -1672,24 +1690,37 @@ class BankTransactionUserbot {
       await this.sendReply(
         chatId,
         messageId,
-        `⚙️ Máy tính (/cal) **toàn bot**: ${calOn}\n${this.settings.calEnabled ? `Chế độ: ${who}.\n` : ''}Áp dụng mọi nhóm/kênh/chat. Hậu tố: k/n = nghìn, tr/m = triệu, tỷ/ty/b/t = tỷ (vd 1tr50, 5m)\n**Admin:** /cal on | /cal on admin | /cal off`
+        `⚙️ Máy tính (/cal) **toàn bot**: ${calOn}\n${this.settings.calEnabled ? `Chế độ: ${who}.\n` : ''}${this.settings.calPersonalOnly ? 'Chỉ áp dụng chat cá nhân.' : 'Áp dụng mọi nhóm/kênh/chat.'} Hậu tố: k/n = nghìn, tr/m = triệu, tỷ/ty/b/t = tỷ (vd 1tr50, 5m)\n**Admin:** /cal on | /cal on admin | /cal onp | /cal off`
       );
       return;
     }
 
     const action = args[0].toLowerCase();
-    if (action === 'on') {
-      const onlyAdmin = args.length >= 2 && args[1].toLowerCase() === 'admin';
+    const sub = args.length >= 2 ? args[1].toLowerCase() : '';
+    if (action === 'onp' || (action === 'on' && ['p', 'personal', 'private'].includes(sub))) {
+      this.settings.calEnabled = true;
+      this.settings.calAdminOnly = false;
+      this.settings.calPersonalOnly = true;
+      Utils.saveSettings(this.settings);
+      Utils.log('🟢 /cal BẬT (toàn bot, chỉ chat cá nhân)');
+      await this.sendReply(
+        chatId,
+        messageId,
+        '✅ Đã BẬT máy tính **chỉ trong chat cá nhân** với userbot — ai nhắn riêng cũng tính được (vd: 5tr+10k). Nhóm/kênh không tính. `/cal on` để mọi nơi; `/cal off` để tắt.'
+      );
+    } else if (action === 'on') {
+      const onlyAdmin = args.length >= 2 && sub === 'admin';
       if (args.length >= 2 && !onlyAdmin) {
         await this.sendReply(
           chatId,
           messageId,
-          '❗ Sau **on** chỉ hợp lệ: **admin** (vd: `/cal on admin`) — hoặc dùng `/cal on` để mọi người tính được'
+          '❗ Sau **on** chỉ hợp lệ: **admin** hoặc **p** (vd: `/cal on admin`, `/cal onp`) — hoặc dùng `/cal on` để mọi người tính được'
         );
         return;
       }
       this.settings.calEnabled = true;
       this.settings.calAdminOnly = onlyAdmin;
+      this.settings.calPersonalOnly = false;
       Utils.saveSettings(this.settings);
       if (onlyAdmin) {
         Utils.log('🟢 /cal BẬT (toàn bot, chỉ admin)');
@@ -1709,6 +1740,7 @@ class BankTransactionUserbot {
     } else if (action === 'off') {
       this.settings.calEnabled = false;
       this.settings.calAdminOnly = false;
+      this.settings.calPersonalOnly = false;
       Utils.saveSettings(this.settings);
       Utils.log('🔴 /cal TẮT (toàn bot)');
       await this.sendReply(chatId, messageId, '❌ Đã TẮT máy tính **toàn bot** (mọi nhóm)');
@@ -1716,7 +1748,7 @@ class BankTransactionUserbot {
       await this.sendReply(
         chatId,
         messageId,
-        '❗ Dùng: /cal on | /cal on admin | /cal off (hoặc /cal để xem trạng thái)'
+        '❗ Dùng: /cal on | /cal on admin | /cal onp | /cal off (hoặc /cal để xem trạng thái)'
       );
     }
   }
@@ -1729,7 +1761,9 @@ class BankTransactionUserbot {
     const calGlobal =
       this.settings.calEnabled !== true
         ? '🔴 TẮT'
-        : this.settings.calAdminOnly === true
+        : this.settings.calPersonalOnly === true
+          ? '🟢 BẬT (chỉ chat cá nhân)'
+          : this.settings.calAdminOnly === true
           ? '🟢 BẬT (chỉ admin tính)'
           : '🟢 BẬT (mọi người tính)';
     const uptime = process.uptime();
@@ -1796,6 +1830,7 @@ class BankTransactionUserbot {
 /ai provider openai|claude|grok - Đổi model provider 👑
 /cal on - Bật máy tính toàn bot, mọi người gõ biểu thức (admin) 👑
 /cal on admin - Bật máy tính, chỉ admin gõ biểu thức (admin) 👑
+/cal onp - Bật máy tính, chỉ trong chat cá nhân với userbot (admin) 👑
 /cal off - Tắt máy tính toàn bot (admin) 👑
 /status - Xem trạng thái  
 /id - Xem ID chat/user
@@ -1856,9 +1891,11 @@ Control API (ý 2): đặt CONTROL_API_TOKEN → HTTP \`127.0.0.1:3847\` (Bearer
 **Commands - Máy tính (/cal, 👑 chỉ admin bật/tắt — toàn bot):**
 /cal on - Bật: **mọi nhóm/kênh** — **mọi người** gửi biểu thức; bot trả **chỉ kết quả** (quote tin gốc)
 /cal on admin - Bật: chỉ **admin** gửi biểu thức mới được tính
+/cal onp - Bật: chỉ trong **chat cá nhân** với userbot (ai nhắn riêng cũng tính được; nhóm/kênh không tính)
 /cal off - Tắt máy tính trên toàn bot
 /cal - Xem trạng thái /cal
 Telegram menu đôi khi gửi \`/cal@TenBot on\` — bot tự bỏ phần \`@...\`.
+/calonp — tương đương \`/cal onp\`
 /calon — tương đương \`/cal on\` (gõ dính chữ; mọi người tính được)
 /caloff — tương đương \`/cal off\`
 Hậu tố sau số: \`k\`/\`n\` = nghìn, \`tr\`/\`m\` = triệu, \`tỷ\`/\`ty\`/\`b\`/\`t\` = tỷ. Dính: \`1tr50\`, \`1b30k\`. Ví dụ: \`5tr+10k\`, \`sqrt(16)+2*3\`
