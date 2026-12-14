@@ -7422,12 +7422,21 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
 
   // Helper để send reply
   async sendReply(chatId, messageId, text) {
+    const send = () => this.client.sendMessage(chatId, { message: text, replyTo: messageId });
     try {
-      await this.client.sendMessage(chatId, {
-        message: text,
-        replyTo: messageId
-      });
+      await send();
     } catch (error) {
+      // DM đến qua UpdateShortMessage: GramJS chưa có access hash của user → nạp dialogs rồi gửi lại
+      if (/Could not find the input entity/i.test(error.message) && /^\d+$/.test(String(chatId))) {
+        try {
+          await this.client.getDialogs({ limit: 200 });
+          await send();
+          return;
+        } catch (retryError) {
+          Utils.log(`❌ Lỗi khi send reply: ${retryError.message}`);
+          return;
+        }
+      }
       Utils.log(`❌ Lỗi khi send reply: ${error.message}`);
     }
   }
