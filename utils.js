@@ -1525,7 +1525,9 @@ class Utils {
     let score = 0;
     let accountHit = false;
     let amountHit = false;
-    if (bill.account && qr.account) {
+    // QR MB/VietQR có thể chứa mã định danh dạng chữ (VQR...) khác STK in trên ảnh: không so STK, dựa vào tên/ngân hàng/số tiền
+    const aliasQrAccount = /[A-Za-z]/.test(String(qr.account || ''));
+    if (bill.account && qr.account && !aliasQrAccount) {
       const c = Utils.accountsConsistent(bill.account, qr.account);
       if (!c) return { score: -1, amountHit };
       score += c === 'exact' ? 4 : 2;
