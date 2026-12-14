@@ -19,7 +19,7 @@ Bot (pm2 `replytz05` / `ilsac`) đã có Control API + lệnh `/cc`.
 
 ## Mỗi lần dùng (iPhone)
 
-1. Mở Telegram → nhóm (bạn là **admin Telegram** của nhóm đó) hoặc DM với userbot
+1. Mở Telegram → chat cá nhân (DM) với userbot
 2. Gửi:
 
 ```text
@@ -47,6 +47,6 @@ Một lần lẻ (không bật mode):
 
 ## Lưu ý
 
-- `/cc` và `/wf*` **không** dùng quyền admin bot cục bộ (`adminUsers` / PERMANENT_ADMIN). Trong nhóm chỉ **admin/chủ Telegram** của đúng nhóm đó; trong DM thì người đang chat với userbot
+- `/cc` chỉ dùng trong **chat cá nhân** với userbot (nhóm/kênh bị từ chối); ai nhắn riêng với userbot đều dùng được. `/wf*` vẫn theo admin/chủ Telegram của đúng nhóm, không dùng admin bot cục bộ (`adminUsers` / PERMANENT_ADMIN)
 - Một lúc chỉ một yêu cầu Claude Code (tránh spam)
 - Gói Claude Code dùng qua CLI theo điều khoản Anthropic — chỉ dùng cho chính bạn, không share bot công khai

@@ -93,7 +93,7 @@ class BankTransactionUserbot {
     );
     const cc = ClaudeCode.describeSetup();
     Utils.log(
-      `🦞 Claude Code pilot: ${cc.enabled ? 'bật' : 'tắt'} — binary ${cc.binaryOk ? cc.bin : 'chưa thấy'}; /cc|/wf* theo admin Telegram của đúng nhóm (không dùng admin bot cục bộ)`
+      `🦞 Claude Code pilot: ${cc.enabled ? 'bật' : 'tắt'} — binary ${cc.binaryOk ? cc.bin : 'chưa thấy'}; /cc chỉ trong chat cá nhân; /wf* theo admin Telegram của đúng nhóm`
     );
   }
 
@@ -722,7 +722,7 @@ class BankTransactionUserbot {
         groupSettings.claudeCodePilot === true &&
         messageText.trim() &&
         !String(messageText).startsWith('/') &&
-        (await this.isWfCcAllowed(message, chatId))
+        this.isClaudeCodeChatAllowed(chatId)
       ) {
         const chatKey = String(chatId);
         const suppressUntil = this.claudeCodeSuppressOutUntil.get(chatKey) || 0;
@@ -1332,7 +1332,8 @@ class BankTransactionUserbot {
       case '/cc':
       case '/claude':
       case '/claudecode':
-        if (await this.denyIfNotWfCcAllowed(originalMessage, chatId, messageId, 'Claude Code pilot')) {
+        if (!this.isClaudeCodeChatAllowed(chatId)) {
+          await this.sendReply(chatId, messageId, '❌ /cc chỉ dùng trong chat cá nhân với userbot (không dùng trong nhóm/kênh).');
           return;
         }
         await this.handleClaudeCodeCommand(args, chatId, messageId);
@@ -1972,7 +1973,7 @@ Hỏi thẻ (卡, 银行卡, 要卡, 换卡, 卡号, ka): gửi "1", nhắn nhó
 
 **Commands - Khác:**
 /ai - AI chat theo chat (👑 /ai on|off|prompt|provider — mặc định tắt; xem mục AI phía trên)
-/cc - Claude Code pilot (admin Telegram nhóm này — không dùng admin bot cục bộ)
+/cc - Claude Code pilot (chỉ trong chat cá nhân với userbot, ai nhắn riêng cũng dùng được)
 /wf1bot|/wfbot - Đặt bot WF1 (admin nhóm)
 /wf1 - WF1 sửa TG không giây (admin nhóm)
 /wf1 + list Cộng/Trừ + /bdsd (có SĐT) - pha B WF4 (logic WF1+/bdsd; không bị WF2/WF4 hearing)
@@ -7122,6 +7123,12 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       messageId,
       '❗ /ai | /ai on|off [chatId] | /ai prompt ... | /ai clear | /ai provider ... | /ai model ...'
     );
+  }
+
+  /** Claude Code pilot chỉ chạy trong chat cá nhân (id dương); ai nhắn riêng với userbot đều dùng được. */
+  isClaudeCodeChatAllowed(chatId) {
+    const cid = String(chatId || '').trim();
+    return /^\d+$/.test(cid);
   }
 
   getClaudeCodePilotState(chatId) {
