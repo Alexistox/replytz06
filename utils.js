@@ -1336,7 +1336,7 @@ class Utils {
       return {
         provider: 'openrouter',
         apiKey: config.openrouterApiKey,
-        model: config.openrouterModel || 'google/gemini-2.5-flash-lite',
+        model: config.openrouterModel || 'qwen/qwen3.7-flash',
         baseUrl: String(config.openrouterBaseUrl || 'https://openrouter.ai/api/v1').replace(/\/$/, ''),
       };
     }
@@ -1351,7 +1351,7 @@ class Utils {
   /** Danh sách model OpenRouter: primary rồi fallback (vd Gemini → Qwen). */
   static getOpenRouterVisionModels() {
     const config = require('./config');
-    const primary = config.openrouterModel || 'google/gemini-2.5-flash-lite';
+    const primary = config.openrouterModel || 'qwen/qwen3.7-flash';
     const fallbacks = Array.isArray(config.openrouterFallbackModels)
       ? config.openrouterFallbackModels
       : [];
