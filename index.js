@@ -3799,9 +3799,12 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       const result = await this.sendForwardMirrorReply(sourceGroupId, sourceMsgId, '这个转不了');
       this.processedMessages.set(maintKey, Date.now());
       await this.reactHeart(result.peerGid, sourceMsgId, '👎');
+      if (message.id != null) {
+        await this.reactHeart(destChatId, message.id, '👌');
+      }
 
       Utils.log(
-        `✅ Pic3 bảo trì OK: A ${result.peerGid} msg#${result.sentId} replyTo=#${result.replyTo} +👎`
+        `✅ Pic3 bảo trì OK: A ${result.peerGid} msg#${result.sentId} replyTo=#${result.replyTo} +👎; B ${destChatId}/${message.id} +👌`
       );
       return true;
     } catch (error) {
