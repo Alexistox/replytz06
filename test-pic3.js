@@ -442,6 +442,18 @@ const { PIC_FORWARD_KINDS, T } = new Function(
   Utils.commitPicFwdSeq(rule, 1, nextDay);
   assert.deepStrictEqual([rule.counter, rule.freeSeqs, rule.sent], [1, undefined, undefined]);
 }
+  const ok = [
+    'bảo trì', 'baotri', 'bảo tri', 'bao trì', 'BẢO TRÌ', 'Bao Tri', 'BAOTRI',
+    'khong chuyen duoc', 'không chuyển được', 'KHONG CHUYEN DUOC', 'Khong Chuyen Duoc',
+  ];
+  for (const t of ok) {
+    assert.strictEqual(Utils.isPic3MaintenanceReplyText(t), true, `phải khớp: ${t}`);
+  }
+  assert.strictEqual(Utils.isPic3MaintenanceReplyText('bảo trì nhé'), false, 'câu dài không khớp');
+  assert.strictEqual(Utils.isPic3MaintenanceReplyText('ok'), false);
+  assert.strictEqual(Utils.isPic3MaintenanceReplyText(''), false);
+}
+
 console.log('pic3 tests OK');
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });
