@@ -435,13 +435,14 @@ const { PIC_FORWARD_KINDS, T } = new Function(
   assert.strictEqual(send(10), 6);
   assert.strictEqual(send(11), 7, 'xoá tin cuối rồi gửi: nối tiếp bình thường');
   assert.strictEqual(del(999), null, 'tin không có trong nhật ký');
-  assert.strictEqual(Utils.releasePicFwdSeq(rule, (e) => e.sourceMessageId === 1011).seq, 7, 'xoá theo tin gốc');
+  assert.strictEqual(Utils.releasePicFwdSeq(rule, (e) => e.sourceMessageId === 1011, day).seq, 7, 'xoá theo tin gốc');
   const nextDay = day + 24 * 3600 * 1000;
   assert.strictEqual(del(4, nextDay), null, 'ngày mới: bỏ qua tin ngày cũ');
   assert.strictEqual(Utils.nextPicFwdSeq(rule, nextDay), 1, 'ngày mới: đếm lại từ 1');
   Utils.commitPicFwdSeq(rule, 1, nextDay);
   assert.deepStrictEqual([rule.counter, rule.freeSeqs, rule.sent], [1, undefined, undefined]);
 }
+{
   const ok = [
     'bảo trì', 'baotri', 'bảo tri', 'bao trì', 'BẢO TRÌ', 'Bao Tri', 'BAOTRI',
     'khong chuyen duoc', 'không chuyển được', 'KHONG CHUYEN DUOC', 'Khong Chuyen Duoc',
