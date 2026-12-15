@@ -6315,17 +6315,22 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     }
   }
 
-  async extractPic5InfoFromPhoto(buffer, mime, message) {
+  async extractPic5InfoFromPhoto(buffer, mime, message, preQr = null) {
     const captionAmount = Utils.parseVndAmount(message.message || message.text || '');
-    const qr = buffer ? Utils.decodeVietQr(buffer) : null;
-    const ai = await Utils.extractTransferInfoOpenAI({
-      apiKey: config.openaiApiKey,
-      model: config.openaiModel,
-      imageBuffer: buffer,
-      mime,
-      role: 'qr',
-      tag: 'Pic5',
-    });
+    const qr = preQr || (buffer ? Utils.decodeVietQr(buffer) : null);
+    let ai = null;
+    if (Utils.isDecodedVietQrEnough(qr)) {
+      Utils.log('⚡ Pic5: decode VietQR đủ STK/NH → bỏ extract AI');
+    } else {
+      ai = await Utils.extractTransferInfoOpenAI({
+        apiKey: config.openaiApiKey,
+        model: config.openaiModel,
+        imageBuffer: buffer,
+        mime,
+        role: 'qr',
+        tag: 'Pic5',
+      });
+    }
     return Utils.mergeQrInfo({ ai, qr, captionAmount });
   }
 
@@ -6344,12 +6349,20 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     const docMime = message?.media?.document?.mimeType;
     if (docMime && String(docMime).startsWith('image/')) mime = docMime;
 
-    const verdict = await kind.classify({
-      apiKey: config.openaiApiKey,
-      model: config.openaiModel,
-      imageBuffer: buffer,
-      mime,
-    });
+    // Pic3/Pic5: nếu decode VietQR local được thì khỏi gọi AI classify (tiết kiệm 1 round-trip).
+    const qrEarly =
+      kindKey === 'pic3' || kind.renderVietQr ? Utils.decodeVietQr(buffer) : null;
+    let verdict = true;
+    if (Utils.isDecodedVietQrEnough(qrEarly)) {
+      Utils.log(`⚡ ${kind.label}: decode VietQR OK → bỏ classify AI ${chatId}/${message.id}`);
+    } else {
+      verdict = await kind.classify({
+        apiKey: config.openaiApiKey,
+        model: config.openaiModel,
+        imageBuffer: buffer,
+        mime,
+      });
+    }
     if (verdict !== true) {
       Utils.log(
         verdict === false
@@ -6363,7 +6376,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     let sendMime = mime;
     let seedInfo = null;
     if (kind.renderVietQr) {
-      seedInfo = await this.extractPic5InfoFromPhoto(buffer, mime, message);
+      seedInfo = await this.extractPic5InfoFromPhoto(buffer, mime, message, qrEarly);
       const qrRemark = this.getPic5QrRemark(chatId);
       seedInfo = {
         ...(seedInfo || {}),

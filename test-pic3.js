@@ -183,8 +183,8 @@ assert.deepStrictEqual(Utils.parseVietQrPayload(qrp), { amount: 500000, account:
 assert.strictEqual(Utils.parseVietQrPayload(vietQrPayload({ bin: '970422', account: '9999888877' })).amount, null);
 assert.strictEqual(Utils.parseVietQrPayload('hello world'), null);
 assert.strictEqual(Utils.parseVietQrPayload('000201010211520400005303704'), null, 'không có tag 38');
-assert.deepStrictEqual(Utils.mergeQrInfo({ ai: { amount: 1, account: '5555', name: 'AI', bank: 'ACB' }, qr: { amount: 2, account: '9999', bank: 'MBBANK' }, captionAmount: 3 }), { amount: 3, account: '9999', name: 'AI', bank: 'MBBANK' });
-assert.deepStrictEqual(Utils.mergeQrInfo({ ai: null, qr: null, captionAmount: null }), { amount: null, account: null, name: null, bank: null });
+assert.deepStrictEqual(Utils.mergeQrInfo({ ai: { amount: 1, account: '5555', name: 'AI', bank: 'ACB' }, qr: { amount: 2, account: '9999', bank: 'MBBANK' }, captionAmount: 3 }), { amount: 3, account: '9999', name: 'AI', bank: 'MBBANK', bin: null });
+assert.deepStrictEqual(Utils.mergeQrInfo({ ai: null, qr: null, captionAmount: null }), { amount: null, account: null, name: null, bank: null, bin: null });
 
 let QRCode = null;
 try { QRCode = require('qrcode'); } catch (_e) { /* devDependency */ }
