@@ -2,6 +2,8 @@ const fs = require('fs');
 const crypto = require('crypto');
 const config = require('./config');
 const Storage = require('./storage');
+const VietQrLib = require('./lib/vietqr');
+const { findBankCode } = require('./lib/bankMapping');
 
 class Utils {
   // Load settings từ file
@@ -2813,6 +2815,72 @@ class Utils {
     if (!lines.length) return `${header}\nKhông còn thương nhân sau người đầu.`;
     const short = lines.length < take ? `\nChỉ còn ${lines.length} thương nhân sau người đầu.` : '';
     return `${header}\n${lines.join('\n')}${short}`;
+  }
+
+  // ================== PIC5 VietQR (img.vietqr.io) ==================
+
+  static parseTransferInfoForVietQr(text) {
+    return VietQrLib.parseTransferInfo(text);
+  }
+
+  static findVietQrBankCode(bankNameOrCode) {
+    if (bankNameOrCode == null || bankNameOrCode === '') return null;
+    const raw = String(bankNameOrCode).trim();
+    if (/^\d{6}$/.test(raw)) return raw;
+    const hit = findBankCode(raw);
+    if (hit?.bankCode) return hit.bankCode;
+    const norm = Utils.normalizeVnBank(raw) || Utils.normalizeVnName(raw);
+    if (!norm) return null;
+    for (const [bin, name] of Object.entries(Utils.VIETQR_BANKS || {})) {
+      if (name === norm || Utils.normalizeVnBank(name) === norm) return bin;
+    }
+    const again = findBankCode(norm);
+    return again?.bankCode || null;
+  }
+
+  static generateVietQRUrl(transferInfo, remark = '') {
+    return VietQrLib.generateVietQRUrl(transferInfo, remark);
+  }
+
+  static async fetchVietQRImage(qrUrl) {
+    return VietQrLib.fetchVietQRImage(qrUrl);
+  }
+
+  /**
+   * Tạo PNG VietQR compact2 từ { account, name, bank|bin, amount }.
+   * Thiếu STK hoặc bankCode → null + reason.
+   */
+  static async buildVietQrPng(info = {}) {
+    const accountNumber = String(info.account || info.accountNumber || '').replace(/\s+/g, '');
+    const accountName = String(info.name || info.accountName || '').trim();
+    const amount = Number(info.amount) > 0 ? Math.round(Number(info.amount)) : 0;
+    const bankCode =
+      info.bin ||
+      info.bankCode ||
+      Utils.findVietQrBankCode(info.bank || info.bankName || '');
+    if (!accountNumber || accountNumber.length < 4) {
+      return { ok: false, reason: 'thiếu STK' };
+    }
+    if (!bankCode) {
+      return { ok: false, reason: `không map được ngân hàng (${info.bank || info.bankName || '-'})` };
+    }
+    const url = Utils.generateVietQRUrl(
+      { bankCode, accountNumber, accountName, amount },
+      info.remark || ''
+    );
+    const buffer = await Utils.fetchVietQRImage(url);
+    return {
+      ok: true,
+      buffer,
+      url,
+      info: {
+        account: accountNumber,
+        name: accountName || null,
+        bank: Utils.VIETQR_BANKS[bankCode] || info.bank || null,
+        bin: bankCode,
+        amount: amount > 0 ? amount : null,
+      },
+    };
   }
 }
 

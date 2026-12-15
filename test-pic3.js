@@ -455,6 +455,18 @@ const { PIC_FORWARD_KINDS, T } = new Function(
   assert.strictEqual(Utils.isPic3MaintenanceReplyText(''), false);
 }
 
+
+{
+  assert.strictEqual(Utils.findVietQrBankCode('MB'), '970422');
+  assert.strictEqual(Utils.findVietQrBankCode('Vietcombank'), '970436');
+  const urlAmt = Utils.generateVietQRUrl({ bankCode: '970422', accountNumber: '123', accountName: 'A', amount: 50000 });
+  assert.ok(urlAmt.includes('amount=50000'));
+  const url0 = Utils.generateVietQRUrl({ bankCode: '970422', accountNumber: '123', accountName: 'A', amount: 0 });
+  assert.ok(!url0.includes('amount='));
+  const parsed = Utils.parseTransferInfoForVietQr('STK 0123456789\nNgân hàng MB Bank\nTên NGUYEN VAN A\n150000');
+  assert.ok(parsed && parsed.bankCode === '970422');
+  assert.ok(parsed.amount === 150000 || parsed.amount > 0);
+}
 console.log('pic3 tests OK');
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });
