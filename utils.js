@@ -1171,13 +1171,62 @@ class Utils {
     return Number(rule.counter) || 0;
   }
 
+  /** Qua ngày mới (giờ VN): bỏ nhật ký tin đã gửi và danh sách số trống của ngày cũ. */
+  static rollPicFwdDay(rule, now = Date.now()) {
+    if (!rule) return;
+    if (rule.counterDate && rule.counterDate !== Utils.vnDateKey(now)) {
+      rule.counter = 0;
+      rule.counterDate = Utils.vnDateKey(now);
+      delete rule.sent;
+      delete rule.freeSeqs;
+    }
+  }
+
+  /** Số tiếp theo: số nhỏ nhất đang trống (do tin bị xoá), nếu không có thì nối tiếp số lớn nhất. */
   static nextPicFwdSeq(rule, now = Date.now()) {
+    if (rule && (!rule.counterDate || rule.counterDate === Utils.vnDateKey(now))) {
+      const free = (Array.isArray(rule.freeSeqs) ? rule.freeSeqs : []).filter((n) => Number.isInteger(n) && n > 0);
+      if (free.length) return Math.min(...free);
+    }
     return Utils.picFwdCounterToday(rule, now) + 1;
   }
 
   static commitPicFwdSeq(rule, seq, now = Date.now()) {
-    rule.counter = seq;
+    Utils.rollPicFwdDay(rule, now);
+    if (Array.isArray(rule.freeSeqs) && rule.freeSeqs.includes(seq)) {
+      rule.freeSeqs = rule.freeSeqs.filter((n) => n !== seq);
+      if (!rule.freeSeqs.length) delete rule.freeSeqs;
+    } else {
+      rule.counter = Math.max(Number(rule.counter) || 0, seq);
+    }
     rule.counterDate = Utils.vnDateKey(now);
+  }
+
+  /** Ghi tin đã gửi (trong ngày) để biết số nào được giải phóng khi tin bị xoá. */
+  static recordPicFwdSent(rule, entry, now = Date.now()) {
+    Utils.rollPicFwdDay(rule, now);
+    if (!Array.isArray(rule.sent)) rule.sent = [];
+    rule.sent = rule.sent.filter((e) => e.seq !== entry.seq && e.destMessageId !== entry.destMessageId);
+    rule.sent.push({
+      seq: entry.seq,
+      destMessageId: entry.destMessageId,
+      sourceGroupId: String(entry.sourceGroupId),
+      sourceMessageId: entry.sourceMessageId,
+    });
+    if (rule.sent.length > 2000) rule.sent = rule.sent.slice(-2000);
+  }
+
+  /** Tin có entry khớp `match(entry)` bị xoá: bỏ khỏi nhật ký, giải phóng số. Trả về entry hoặc null. */
+  static releasePicFwdSeq(rule, match, now = Date.now()) {
+    if (!rule || !Array.isArray(rule.sent)) return null;
+    if (rule.counterDate && rule.counterDate !== Utils.vnDateKey(now)) return null;
+    const entry = rule.sent.find(match);
+    if (!entry) return null;
+    rule.sent = rule.sent.filter((e) => e !== entry);
+    const free = new Set(Array.isArray(rule.freeSeqs) ? rule.freeSeqs : []);
+    free.add(entry.seq);
+    rule.freeSeqs = Array.from(free).sort((a, b) => a - b);
+    return entry;
   }
 
   static hasUnitAmountInText(text) {
