@@ -1329,44 +1329,97 @@ class Utils {
     return `${clipped}\n${tail}`;
   }
 
+  /** Cấu hình LLM đọc ảnh (pic/card): OpenRouter+Gemini nếu có key, không thì OpenAI. */
+  static getVisionLlmConfig() {
+    const config = require('./config');
+    if (config.openrouterApiKey) {
+      return {
+        provider: 'openrouter',
+        apiKey: config.openrouterApiKey,
+        model: config.openrouterModel || 'google/gemini-2.0-flash',
+        baseUrl: String(config.openrouterBaseUrl || 'https://openrouter.ai/api/v1').replace(/\/$/, ''),
+      };
+    }
+    return {
+      provider: 'openai',
+      apiKey: config.openaiApiKey || '',
+      model: config.openaiModel || 'gpt-4o-mini',
+      baseUrl: 'https://api.openai.com/v1',
+    };
+  }
+
+  static hasVisionLlmKey() {
+    return Boolean(Utils.getVisionLlmConfig().apiKey);
+  }
+
   /**
-   * Gọi OpenAI chat/completions với nội dung user bất kỳ, kỳ vọng JSON { "<jsonKey>": true|false }.
-   * Trả true/false, null khi lỗi.
+   * chat/completions JSON cho classify/extract ảnh.
+   * @returns {Promise<object|null>} raw API JSON hoặc null
    */
-  static async classifyOpenAI({ apiKey, model, userContent, jsonKey, tag }) {
-    if (!apiKey) {
-      Utils.log(`❌ ${tag}: thiếu OPENAI_API_KEY trong .env`);
+  static async visionChatCompletions({ messages, tag, timeoutMs = 25000 }) {
+    const cfg = Utils.getVisionLlmConfig();
+    if (!cfg.apiKey) {
+      Utils.log(`❌ ${tag}: thiếu OPENROUTER_API_KEY hoặc OPENAI_API_KEY trong .env`);
       return null;
     }
+    const headers = {
+      Authorization: `Bearer ${cfg.apiKey}`,
+      'Content-Type': 'application/json',
+    };
+    if (cfg.provider === 'openrouter') {
+      headers['HTTP-Referer'] = 'https://github.com/Alexistox/replytz06';
+      headers['X-Title'] = 'ilsac-userbot';
+    }
     try {
-      const res = await fetch('https://api.openai.com/v1/chat/completions', {
+      const res = await fetch(`${cfg.baseUrl}/chat/completions`, {
         method: 'POST',
-        signal: AbortSignal.timeout(25000),
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-        },
+        signal: AbortSignal.timeout(timeoutMs),
+        headers,
         body: JSON.stringify({
-          model: model || 'gpt-4o-mini',
+          model: cfg.model,
           temperature: 0,
           response_format: { type: 'json_object' },
-          messages: [
-            { role: 'system', content: 'Bạn chỉ trả JSON hợp lệ, không giải thích.' },
-            { role: 'user', content: userContent },
-          ],
+          messages,
         }),
       });
       if (!res.ok) {
-        Utils.log(`❌ ${tag} OpenAI HTTP ${res.status}`);
+        let detail = '';
+        try {
+          detail = String((await res.text()) || '').slice(0, 200);
+        } catch (_) {}
+        Utils.log(`❌ ${tag} ${cfg.provider} HTTP ${res.status}${detail ? `: ${detail}` : ''}`);
         return null;
       }
-      const data = await res.json();
+      return await res.json();
+    } catch (error) {
+      Utils.log(`❌ ${tag} ${cfg.provider} lỗi: ${error.message}`);
+      return null;
+    }
+  }
+
+  /**
+   * Gọi vision LLM chat/completions với nội dung user bất kỳ, kỳ vọng JSON { "<jsonKey>": true|false }.
+   * Trả true/false, null khi lỗi. apiKey/model args giữ tương thích; ưu tiên OpenRouter nếu đã cấu hình.
+   */
+  static async classifyOpenAI({ apiKey, model, userContent, jsonKey, tag }) {
+    void apiKey;
+    void model;
+    try {
+      const data = await Utils.visionChatCompletions({
+        tag,
+        timeoutMs: 25000,
+        messages: [
+          { role: 'system', content: 'Bạn chỉ trả JSON hợp lệ, không giải thích.' },
+          { role: 'user', content: userContent },
+        ],
+      });
+      if (!data) return null;
       let content = data?.choices?.[0]?.message?.content || '';
       content = String(content).trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
       const parsed = JSON.parse(content);
       return parsed?.[jsonKey] === true;
     } catch (error) {
-      Utils.log(`❌ ${tag} OpenAI lỗi: ${error.message}`);
+      Utils.log(`❌ ${tag} parse JSON lỗi: ${error.message}`);
       return null;
     }
   }
@@ -1811,7 +1864,9 @@ class Utils {
   }
 
   static async extractTransferInfoOpenAI({ apiKey, model, imageBuffer, mime, text, role, tag }) {
-    if (!apiKey) return null;
+    void apiKey;
+    void model;
+    if (!Utils.hasVisionLlmKey()) return null;
     const who =
       role === 'bill'
         ? 'Đây là bill/biên lai chuyển khoản. Lấy thông tin NGƯỜI NHẬN (không phải người chuyển): số tài khoản người nhận, tên người nhận, ngân hàng người nhận (tên ngân hàng ghi cạnh/trong khối người nhận, ví dụ MB Bank, Vietcombank), và số tiền chuyển. NAPAS, "Chuyển nhanh NAPAS 247", Napas là kênh chuyển tiền, KHÔNG phải ngân hàng: không dùng làm bank, nếu không thấy ngân hàng của người nhận thì để null. Số tài khoản: ghi đúng các chữ số nhìn thấy; nếu chỉ hiện vài số cuối thì thêm dấu * phía trước các số bị ẩn.'
@@ -1831,25 +1886,15 @@ class Utils {
         ]
       : `${instruction}\n\nTin nhắn:\n"""\n${String(text || '').trim()}\n"""`;
     try {
-      const res = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        signal: AbortSignal.timeout(30000),
-        headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: model || 'gpt-4o-mini',
-          temperature: 0,
-          response_format: { type: 'json_object' },
-          messages: [
-            { role: 'system', content: 'Bạn chỉ trả JSON hợp lệ, không giải thích.' },
-            { role: 'user', content: userContent },
-          ],
-        }),
+      const data = await Utils.visionChatCompletions({
+        tag,
+        timeoutMs: 30000,
+        messages: [
+          { role: 'system', content: 'Bạn chỉ trả JSON hợp lệ, không giải thích.' },
+          { role: 'user', content: userContent },
+        ],
       });
-      if (!res.ok) {
-        Utils.log(`❌ ${tag} extract HTTP ${res.status}`);
-        return null;
-      }
-      const data = await res.json();
+      if (!data) return null;
       let content = String(data?.choices?.[0]?.message?.content || '').trim();
       content = content.replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
       return Utils.normalizeTransferInfo(JSON.parse(content));
@@ -2548,12 +2593,14 @@ class Utils {
   }
 
   /**
-   * Tách thẻ bằng OpenAI. Ảnh gửi kèm dạng data URL.
+   * Tách thẻ bằng vision LLM (OpenRouter Gemini / OpenAI). Ảnh gửi kèm dạng data URL.
    * @returns {Promise<{ bank: string, account: string, name: string } | null>}
    */
   static async extractBankCardOpenAI({ apiKey, model, text, imageBuffer, mime }) {
-    if (!apiKey) {
-      Utils.log('❌ Thiếu OPENAI_API_KEY trong .env');
+    void apiKey;
+    void model;
+    if (!Utils.hasVisionLlmKey()) {
+      Utils.log('❌ Thiếu OPENROUTER_API_KEY hoặc OPENAI_API_KEY trong .env');
       return null;
     }
     const instruction = [
@@ -2574,33 +2621,20 @@ class Utils {
     }
     if (parts.length === 1) return null;
     try {
-      const res = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        signal: AbortSignal.timeout(25000),
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model: model || 'gpt-4o-mini',
-          temperature: 0,
-          response_format: { type: 'json_object' },
-          messages: [
-            { role: 'system', content: 'Bạn chỉ trả JSON hợp lệ, không giải thích.' },
-            { role: 'user', content: parts },
-          ],
-        }),
+      const data = await Utils.visionChatCompletions({
+        tag: 'Card',
+        timeoutMs: 25000,
+        messages: [
+          { role: 'system', content: 'Bạn chỉ trả JSON hợp lệ, không giải thích.' },
+          { role: 'user', content: parts },
+        ],
       });
-      if (!res.ok) {
-        Utils.log(`❌ OpenAI HTTP ${res.status}`);
-        return null;
-      }
-      const data = await res.json();
+      if (!data) return null;
       let content = data?.choices?.[0]?.message?.content || '';
       content = String(content).trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
       return Utils.normalizeExtractedCard(JSON.parse(content));
     } catch (error) {
-      Utils.log(`❌ OpenAI lỗi: ${error.message}`);
+      Utils.log(`❌ Card parse lỗi: ${error.message}`);
       return null;
     }
   }
