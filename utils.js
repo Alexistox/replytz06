@@ -1332,15 +1332,32 @@ class Utils {
 
   /**
    * Cấu hình LLM đọc ảnh (pic/card).
-   * Mặc định ưu tiên OpenAI (benchmark Pic4: gpt-4o-mini ~2–3s vs OpenRouter/Qwen ~11–23s).
-   * VISION_PROVIDER=openrouter để đảo lại (rẻ hơn, chậm hơn).
+   * Mặc định Google AI Studio gemini-2.5-flash-lite (VISION_PROVIDER=google).
+   * VISION_PROVIDER=openai|openrouter giữ đường cũ.
    */
   static getVisionLlmConfig({ preferOpenai = false } = {}) {
     const config = require('./config');
-    const prefer =
-      preferOpenai ||
-      String(process.env.VISION_PROVIDER || 'openai').toLowerCase() !== 'openrouter';
-    if (!prefer && config.openrouterApiKey) {
+    const provider = String(
+      preferOpenai ? 'openai' : config.visionProvider || process.env.VISION_PROVIDER || 'google'
+    ).toLowerCase();
+
+    if (provider === 'google' || (!preferOpenai && config.googleAiApiKey && provider !== 'openai' && provider !== 'openrouter')) {
+      const key = config.googleAiApiKey || process.env.GOOGLE_AI_API_KEY || process.env.GEMINI_API_KEY || '';
+      if (key) {
+        return {
+          provider: 'google',
+          apiKey: key,
+          model: config.googleAiModel || 'gemini-2.5-flash-lite',
+          baseUrl: String(
+            config.googleAiBaseUrl ||
+              'https://generativelanguage.googleapis.com/v1beta/openai/'
+          ).replace(/\/$/, ''),
+          skipJsonResponseFormat: true,
+        };
+      }
+    }
+
+    if (provider === 'openrouter' && config.openrouterApiKey) {
       return {
         provider: 'openrouter',
         apiKey: config.openrouterApiKey,
@@ -1348,7 +1365,29 @@ class Utils {
         baseUrl: String(config.openrouterBaseUrl || 'https://openrouter.ai/api/v1').replace(/\/$/, ''),
       };
     }
-    if (prefer && config.openaiApiKey) {
+
+    if ((provider === 'openai' || preferOpenai) && config.openaiApiKey) {
+      return {
+        provider: 'openai',
+        apiKey: config.openaiApiKey,
+        model: config.openaiModel || 'gpt-4o-mini',
+        baseUrl: 'https://api.openai.com/v1',
+      };
+    }
+
+    if (config.googleAiApiKey) {
+      return {
+        provider: 'google',
+        apiKey: config.googleAiApiKey,
+        model: config.googleAiModel || 'gemini-2.5-flash-lite',
+        baseUrl: String(
+          config.googleAiBaseUrl ||
+            'https://generativelanguage.googleapis.com/v1beta/openai/'
+        ).replace(/\/$/, ''),
+        skipJsonResponseFormat: true,
+      };
+    }
+    if (config.openaiApiKey) {
       return {
         provider: 'openai',
         apiKey: config.openaiApiKey,
@@ -1365,10 +1404,11 @@ class Utils {
       };
     }
     return {
-      provider: 'openai',
-      apiKey: config.openaiApiKey || '',
-      model: config.openaiModel || 'gpt-4o-mini',
-      baseUrl: 'https://api.openai.com/v1',
+      provider: 'google',
+      apiKey: '',
+      model: 'gemini-2.5-flash-lite',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+      skipJsonResponseFormat: true,
     };
   }
 
@@ -1474,16 +1514,19 @@ class Utils {
     const label = `${cfg.provider}/${cfg.model}`;
     const t0 = Date.now();
     try {
+      const body = {
+        model: cfg.model,
+        temperature: 0,
+        messages,
+      };
+      if (!cfg.skipJsonResponseFormat) {
+        body.response_format = { type: 'json_object' };
+      }
       const res = await fetch(`${cfg.baseUrl}/chat/completions`, {
         method: 'POST',
         signal: AbortSignal.timeout(timeoutMs),
         headers,
-        body: JSON.stringify({
-          model: cfg.model,
-          temperature: 0,
-          response_format: { type: 'json_object' },
-          messages,
-        }),
+        body: JSON.stringify(body),
       });
       if (!res.ok) {
         let detail = '';
@@ -1504,7 +1547,8 @@ class Utils {
 
   /**
    * chat/completions JSON cho classify/extract ảnh.
-   * Primary theo getVisionLlmConfig (mặc định OpenAI); fallback sang provider còn lại.
+   * VISION_PROVIDER=google → chỉ Google AI Studio (gemini-2.5-flash-lite).
+   * openai|openrouter giữ chuỗi fallback cũ.
    * @returns {Promise<object|null>} raw API JSON hoặc null
    */
   static async visionChatCompletions({
@@ -1516,7 +1560,9 @@ class Utils {
   }) {
     const cfg = Utils.getVisionLlmConfig();
     if (!cfg.apiKey) {
-      Utils.log(`❌ ${tag}: thiếu OPENROUTER_API_KEY hoặc OPENAI_API_KEY trong .env`);
+      Utils.log(
+        `❌ ${tag}: thiếu GOOGLE_AI_API_KEY (hoặc OPENAI/OPENROUTER) trong .env — xem google-ai.env.sample`
+      );
       return null;
     }
     const orTimeout = Math.max(
@@ -1527,6 +1573,15 @@ class Utils {
       5000,
       openaiTimeoutMs != null ? openaiTimeoutMs : Math.min(timeoutMs, 15000)
     );
+    const googleTimeout = Math.max(5000, Math.min(timeoutMs, 20000));
+
+    if (cfg.provider === 'google') {
+      return Utils.visionChatCompletionsOnce(cfg, {
+        messages,
+        tag,
+        timeoutMs: googleTimeout,
+      });
+    }
 
     const tryOpenRouter = async () => {
       const config = require('./config');

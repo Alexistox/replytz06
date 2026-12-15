@@ -39,17 +39,20 @@ module.exports = {
   aiProvider: process.env.AI_PROVIDER || 'openai',
   openaiApiKey: process.env.OPENAI_API_KEY || '',
   openaiModel: process.env.OPENAI_MODEL || 'gpt-4o-mini',
-  // Pic/card vision: mặc định OpenAI (nhanh); VISION_PROVIDER=openrouter để dùng Qwen trước.
-  // Benchmark 2026-12-15 (bill Pic4): gpt-4o-mini ~2–3s, openrouter/qwen3.7-flash ~11–23s.
+  // Pic/card vision: mặc định Google AI Studio gemini-2.5-flash-lite (VISION_PROVIDER=google).
+  googleAiApiKey: process.env.GOOGLE_AI_API_KEY || process.env.GEMINI_API_KEY || '',
+  googleAiModel: process.env.GOOGLE_AI_MODEL || 'gemini-2.5-flash-lite',
+  googleAiBaseUrl:
+    process.env.GOOGLE_AI_BASE_URL ||
+    'https://generativelanguage.googleapis.com/v1beta/openai/',
   openrouterApiKey: process.env.OPENROUTER_API_KEY || '',
   openrouterModel: process.env.OPENROUTER_MODEL || 'qwen/qwen3.7-flash',
-  // Để trống = không gọi Gemini (đang hay 429).
   openrouterFallbackModels: String(process.env.OPENROUTER_FALLBACK_MODELS || '')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean),
   openrouterBaseUrl: process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1',
-  visionProvider: String(process.env.VISION_PROVIDER || 'openai').toLowerCase(),
+  visionProvider: String(process.env.VISION_PROVIDER || 'google').toLowerCase(),
   anthropicApiKey: process.env.ANTHROPIC_API_KEY || '',
   xaiApiKey: process.env.XAI_API_KEY || '',
   aiModel: process.env.AI_MODEL || '',
