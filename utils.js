@@ -1833,6 +1833,11 @@ class Utils {
     return text ? Utils.parseVietQrPayload(text) : null;
   }
 
+  /** QR đã decode đủ để tạo VietQR / bỏ classify (có STK + bank/bin). */
+  static isDecodedVietQrEnough(qr) {
+    return Boolean(qr && qr.account && (qr.bank || qr.bin));
+  }
+
   /** Gộp thông tin QR: số tiền ưu tiên caption, STK/ngân hàng ưu tiên mã QR, tên lấy từ AI. Luôn trả object. */
   static mergeQrInfo({ ai, qr, captionAmount }) {
     return {
@@ -1840,6 +1845,7 @@ class Utils {
       account: (qr && qr.account) || (ai && ai.account) || null,
       name: (ai && ai.name) || (qr && qr.name) || null,
       bank: (qr && qr.bank) || (ai && ai.bank) || null,
+      bin: (qr && qr.bin) || (ai && ai.bin) || null,
     };
   }
 

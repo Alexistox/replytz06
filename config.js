@@ -42,7 +42,8 @@ module.exports = {
   // Pic/card vision: ưu tiên OpenRouter (Qwen → Gemini) nếu có key
   openrouterApiKey: process.env.OPENROUTER_API_KEY || '',
   openrouterModel: process.env.OPENROUTER_MODEL || 'qwen/qwen3.7-flash',
-  openrouterFallbackModels: String(process.env.OPENROUTER_FALLBACK_MODELS || 'google/gemini-2.5-flash-lite')
+  // Để trống = không gọi Gemini (đang hay 429); chỉ Qwen rồi OpenAI.
+  openrouterFallbackModels: String(process.env.OPENROUTER_FALLBACK_MODELS || '')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean),
