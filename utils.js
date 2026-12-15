@@ -1958,6 +1958,51 @@ class Utils {
     }
   }
 
+  /**
+   * Pic4: một lần vision vừa xác nhận bill VND vừa trích STK/tên/NH/tiền (tránh 2 round-trip).
+   * @returns {Promise<{ isBill: boolean, info: object|null }|null>}
+   */
+  static async classifyAndExtractVnBillOpenAI({ imageBuffer, mime, tag = 'Pic4' }) {
+    if (!imageBuffer || !imageBuffer.length || !Utils.hasVisionLlmKey()) return null;
+    const instruction = [
+      'Nhìn ảnh và cho biết đây có phải ảnh bill/biên lai chuyển khoản ngân hàng bằng VND hay không',
+      '(ảnh chụp màn hình app ngân hàng hoặc ví Việt Nam báo giao dịch chuyển tiền thành công/chi tiết giao dịch,',
+      'có số tiền bằng VND/đ, người nhận hoặc số tài khoản, thời gian hoặc mã giao dịch).',
+      'Nếu đúng là bill VND: lấy thông tin NGƯỜI NHẬN (không phải người chuyển): số tài khoản, tên, ngân hàng người nhận, số tiền.',
+      'NAPAS / Napas 247 là kênh chuyển, KHÔNG phải ngân hàng.',
+      'Trả đúng JSON: {"is_vnd_transfer_bill": true|false, "amount": số nguyên VND hoặc null, "account": "STK hoặc null (giữ *)", "name": "tên hoặc null", "bank": "ngân hàng hoặc null"}.',
+      'Nếu không phải bill VND thì is_vnd_transfer_bill=false và các trường còn lại null. Không đoán.',
+    ].join(' ');
+    try {
+      const data = await Utils.visionChatCompletions({
+        tag,
+        timeoutMs: 30000,
+        messages: [
+          { role: 'system', content: 'Bạn chỉ trả JSON hợp lệ, không giải thích.' },
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: instruction },
+              {
+                type: 'image_url',
+                image_url: { url: `data:${mime || 'image/jpeg'};base64,${imageBuffer.toString('base64')}` },
+              },
+            ],
+          },
+        ],
+      });
+      if (!data) return null;
+      let content = String(data?.choices?.[0]?.message?.content || '').trim();
+      content = content.replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+      const parsed = JSON.parse(content);
+      const isBill = parsed?.is_vnd_transfer_bill === true;
+      return { isBill, info: isBill ? Utils.normalizeTransferInfo(parsed) : null };
+    } catch (error) {
+      Utils.log(`❌ ${tag} classify+extract lỗi: ${error.message}`);
+      return null;
+    }
+  }
+
   // ================== COPYALL / NEWCOPY ==================
 
   static makeCopyWatermarkKey(sourceId, destId) {

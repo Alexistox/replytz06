@@ -6319,13 +6319,14 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     const captionAmount = Utils.parseVndAmount(message.message || message.text || '');
     const qr = preQr || (buffer ? Utils.decodeVietQr(buffer) : null);
     let ai = null;
-    // Nhiều VietQR không có tên (EMV tag 59) → vẫn cần AI đọc tên trên ảnh.
+    let deferNameAi = false;
     if (Utils.isDecodedVietQrEnough(qr) && String(qr.name || '').trim()) {
       Utils.log('⚡ Pic5: decode VietQR đủ STK/NH/tên → bỏ extract AI');
+    } else if (Utils.isDecodedVietQrEnough(qr) && !String(qr.name || '').trim()) {
+      // Gửi QR ngay, lấy tên AI sau rồi edit — tránh chờ ~10s trước khi gửi.
+      deferNameAi = true;
+      Utils.log('⚡ Pic5: QR đủ STK/NH thiếu tên → gửi trước, AI tên chạy nền');
     } else {
-      if (Utils.isDecodedVietQrEnough(qr) && !String(qr.name || '').trim()) {
-        Utils.log('⚡ Pic5: QR đủ STK/NH nhưng thiếu tên → chỉ gọi AI lấy tên');
-      }
       ai = await Utils.extractTransferInfoOpenAI({
         apiKey: config.openaiApiKey,
         model: config.openaiModel,
@@ -6335,7 +6336,67 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         tag: 'Pic5',
       });
     }
-    return Utils.mergeQrInfo({ ai, qr, captionAmount });
+    return { ...Utils.mergeQrInfo({ ai, qr, captionAmount }), deferNameAi };
+  }
+
+  /** Sau khi Pic5 đã gửi: AI đọc tên → tạo lại VietQR + edit tin. */
+  async fillPic5NameAfterSend({
+    buffer,
+    mime,
+    chatId,
+    rule,
+    seq,
+    destMessageId,
+    seedInfo,
+    originalText,
+  }) {
+    try {
+      const ai = await Utils.extractTransferInfoOpenAI({
+        apiKey: config.openaiApiKey,
+        model: config.openaiModel,
+        imageBuffer: buffer,
+        mime,
+        role: 'qr',
+        tag: 'Pic5',
+      });
+      const name = ai && String(ai.name || '').trim();
+      if (!name) {
+        Utils.log(`⚡ Pic5 #${seq}: AI không đọc được tên, giữ QR đã gửi`);
+        return;
+      }
+      const nextInfo = { ...(seedInfo || {}), name };
+      const built = await Utils.buildVietQrPng(nextInfo);
+      if (!built.ok) {
+        Utils.log(`⚠️ Pic5 #${seq}: có tên nhưng không tạo lại VietQR (${built.reason})`);
+        return;
+      }
+      const caption = this.buildPic5FwdCaption(
+        originalText,
+        rule.caption,
+        seq,
+        nextInfo.remark || this.getPic5QrRemark(chatId)
+      );
+      const { CustomFile } = require('telegram/client/uploads');
+      const file = new CustomFile('pic5.png', built.buffer.length, '', built.buffer);
+      this.markPicFwdOutbound(rule.destGroupId);
+      await this.client.editMessage(rule.destGroupId, {
+        message: destMessageId,
+        file,
+        text: caption,
+      });
+      const record = this.picLinks.find(
+        (r) => r.ruleId === rule.id && r.destMessageId === destMessageId
+      );
+      if (record) {
+        record.info = { ...(record.info || {}), ...built.info, name };
+        Utils.savePicLinks(this.picLinks);
+      }
+      Utils.log(`⚡ Pic5 #${seq}: đã bổ sung tên ${name}`);
+    } catch (error) {
+      if (!/MESSAGE_NOT_MODIFIED/i.test(String(error.message))) {
+        Utils.log(`⚠️ Pic5 #${seq}: không bổ sung được tên: ${error.message}`);
+      }
+    }
   }
 
   async forwardPicFwdPhoto(kindKey, message, chatId, rule) {
@@ -6353,34 +6414,60 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     const docMime = message?.media?.document?.mimeType;
     if (docMime && String(docMime).startsWith('image/')) mime = docMime;
 
-    // Pic3/Pic5: nếu decode VietQR local được thì khỏi gọi AI classify (tiết kiệm 1 round-trip).
+    // Pic4: một lần AI vừa classify vừa extract (tránh 2 round-trip ~20s+).
+    let linked = null;
     const qrEarly =
       kindKey === 'pic3' || kind.renderVietQr ? Utils.decodeVietQr(buffer) : null;
-    let verdict = true;
-    if (Utils.isDecodedVietQrEnough(qrEarly)) {
-      Utils.log(`⚡ ${kind.label}: decode VietQR OK → bỏ classify AI ${chatId}/${message.id}`);
-    } else {
-      verdict = await kind.classify({
-        apiKey: config.openaiApiKey,
-        model: config.openaiModel,
+    if (kind.linkToPic3) {
+      const bill = await Utils.classifyAndExtractVnBillOpenAI({
         imageBuffer: buffer,
         mime,
+        tag: kind.label,
       });
-    }
-    if (verdict !== true) {
-      Utils.log(
-        verdict === false
-          ? `⏭️ ${kind.label}: ảnh ${chatId}/${message.id} không phải ${kind.what}`
-          : `⚠️ ${kind.label}: không phân loại được ảnh ${chatId}/${message.id}, không gửi`
-      );
-      return;
+      if (!bill || bill.isBill !== true) {
+        Utils.log(
+          bill && bill.isBill === false
+            ? `⏭️ ${kind.label}: ảnh ${chatId}/${message.id} không phải ${kind.what}`
+            : `⚠️ ${kind.label}: không phân loại được ảnh ${chatId}/${message.id}, không gửi`
+        );
+        return;
+      }
+      try {
+        linked = this.matchPicQrFromInfo(rule, chatId, bill.info);
+      } catch (error) {
+        Utils.log(`⚠️ ${kind.label}: lỗi tìm QR tương ứng: ${error.message}`);
+      }
+    } else {
+      // Pic3/Pic5: nếu decode VietQR local được thì khỏi gọi AI classify.
+      let verdict = true;
+      if (Utils.isDecodedVietQrEnough(qrEarly)) {
+        Utils.log(`⚡ ${kind.label}: decode VietQR OK → bỏ classify AI ${chatId}/${message.id}`);
+      } else {
+        verdict = await kind.classify({
+          apiKey: config.openaiApiKey,
+          model: config.openaiModel,
+          imageBuffer: buffer,
+          mime,
+        });
+      }
+      if (verdict !== true) {
+        Utils.log(
+          verdict === false
+            ? `⏭️ ${kind.label}: ảnh ${chatId}/${message.id} không phải ${kind.what}`
+            : `⚠️ ${kind.label}: không phân loại được ảnh ${chatId}/${message.id}, không gửi`
+        );
+        return;
+      }
     }
 
     let sendBuffer = buffer;
     let sendMime = mime;
     let seedInfo = null;
+    let deferPic5NameAi = false;
     if (kind.renderVietQr) {
       seedInfo = await this.extractPic5InfoFromPhoto(buffer, mime, message, qrEarly);
+      deferPic5NameAi = Boolean(seedInfo && seedInfo.deferNameAi);
+      if (seedInfo) delete seedInfo.deferNameAi;
       const qrRemark = this.getPic5QrRemark(chatId);
       seedInfo = {
         ...(seedInfo || {}),
@@ -6400,15 +6487,6 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         Utils.log(
           `⚠️ ${kind.label}: không tạo được VietQR (${built.reason}), gửi ảnh gốc như pic3 ${chatId}/${message.id}`
         );
-      }
-    }
-
-    let linked = null;
-    if (kind.linkToPic3) {
-      try {
-        linked = await this.resolvePicQrLink(rule, chatId, buffer, mime);
-      } catch (error) {
-        Utils.log(`⚠️ ${kind.label}: lỗi tìm QR tương ứng: ${error.message}`);
       }
     }
 
@@ -6472,6 +6550,18 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         seedInfo,
         tag: kind.label,
       }).catch((error) => Utils.log(`⚠️ ${kind.label}: không lưu liên kết QR: ${error.message}`));
+    }
+    if (sentId && deferPic5NameAi) {
+      this.fillPic5NameAfterSend({
+        buffer,
+        mime,
+        chatId,
+        rule,
+        seq,
+        destMessageId: sentId,
+        seedInfo,
+        originalText: message.message || message.text || '',
+      }).catch((error) => Utils.log(`⚠️ Pic5 #${seq}: fill tên lỗi: ${error.message}`));
     }
     if (sentId && kind.lateAmount && !Utils.hasAmountInText(message.message || message.text || '') && !(seedInfo && seedInfo.amount)) {
       await this.registerPicFwdPending(kindKey, message, chatId, rule, sentId, seq);
@@ -6672,21 +6762,12 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     );
   }
 
-  async resolvePicQrLink(rule, chatId, buffer, mime) {
+  matchPicQrFromInfo(rule, chatId, info) {
     const candidates = Utils.getLinkedPicQrRecords(this.picLinks, chatId, rule.destGroupId);
     if (!candidates.length) {
-      Utils.log('ℹ️ Pic4: không có QR pic3 nào đang chờ bill, gửi không reply');
+      Utils.log('ℹ️ Pic4: không có QR pic3/pic5 nào đang chờ bill, gửi không reply');
       return null;
     }
-    Utils.savePicDebugImage('bill', buffer, mime, `${chatId}`);
-    const info = await Utils.extractTransferInfoOpenAI({
-      apiKey: config.openaiApiKey,
-      model: config.openaiModel,
-      imageBuffer: buffer,
-      mime,
-      role: 'bill',
-      tag: 'Pic4',
-    });
     if (!info) {
       Utils.log(`ℹ️ Pic4: AI không đọc được thông tin bill (${candidates.length} QR chờ), gửi không reply`);
       return null;
@@ -6703,6 +6784,19 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       Utils.log(`🔎 Pic4: bill ${billDesc} khớp QR #${record.seq} | điểm ${Utils.describeMatchScores(info, candidates)}`);
     }
     return record;
+  }
+
+  async resolvePicQrLink(rule, chatId, buffer, mime) {
+    Utils.savePicDebugImage('bill', buffer, mime, `${chatId}`);
+    const info = await Utils.extractTransferInfoOpenAI({
+      apiKey: config.openaiApiKey,
+      model: config.openaiModel,
+      imageBuffer: buffer,
+      mime,
+      role: 'bill',
+      tag: 'Pic4',
+    });
+    return this.matchPicQrFromInfo(rule, chatId, info);
   }
 
   updatePicLinkAmount(rule, destMessageId, originalText) {
