@@ -41,7 +41,7 @@ module.exports = {
   openaiModel: process.env.OPENAI_MODEL || 'gpt-4o-mini',
   // Pic/card vision: ưu tiên OpenRouter (Gemini) nếu có key
   openrouterApiKey: process.env.OPENROUTER_API_KEY || '',
-  openrouterModel: process.env.OPENROUTER_MODEL || 'google/gemini-2.0-flash',
+  openrouterModel: process.env.OPENROUTER_MODEL || 'google/gemini-2.5-flash-lite',
   openrouterBaseUrl: process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1',
   anthropicApiKey: process.env.ANTHROPIC_API_KEY || '',
   xaiApiKey: process.env.XAI_API_KEY || '',

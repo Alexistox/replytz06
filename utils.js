@@ -1336,7 +1336,7 @@ class Utils {
       return {
         provider: 'openrouter',
         apiKey: config.openrouterApiKey,
-        model: config.openrouterModel || 'google/gemini-2.0-flash',
+        model: config.openrouterModel || 'google/gemini-2.5-flash-lite',
         baseUrl: String(config.openrouterBaseUrl || 'https://openrouter.ai/api/v1').replace(/\/$/, ''),
       };
     }
