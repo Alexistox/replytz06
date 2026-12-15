@@ -6319,9 +6319,13 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     const captionAmount = Utils.parseVndAmount(message.message || message.text || '');
     const qr = preQr || (buffer ? Utils.decodeVietQr(buffer) : null);
     let ai = null;
-    if (Utils.isDecodedVietQrEnough(qr)) {
-      Utils.log('⚡ Pic5: decode VietQR đủ STK/NH → bỏ extract AI');
+    // Nhiều VietQR không có tên (EMV tag 59) → vẫn cần AI đọc tên trên ảnh.
+    if (Utils.isDecodedVietQrEnough(qr) && String(qr.name || '').trim()) {
+      Utils.log('⚡ Pic5: decode VietQR đủ STK/NH/tên → bỏ extract AI');
     } else {
+      if (Utils.isDecodedVietQrEnough(qr) && !String(qr.name || '').trim()) {
+        Utils.log('⚡ Pic5: QR đủ STK/NH nhưng thiếu tên → chỉ gọi AI lấy tên');
+      }
       ai = await Utils.extractTransferInfoOpenAI({
         apiKey: config.openaiApiKey,
         model: config.openaiModel,
