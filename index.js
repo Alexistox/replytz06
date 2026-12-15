@@ -40,6 +40,20 @@ const PIC_FORWARD_KINDS = {
     classify: (args) => Utils.classifyVnTransferBillOpenAI(args),
     linkToPic3: true,
   },
+  pic5: {
+    cmd: 'pic5',
+    label: 'Pic5',
+    emoji: '🏦',
+    settingsKey: 'pic5Settings',
+    what: 'QR ngân hàng VN',
+    classify: (args) => Utils.classifyVnBankQrOpenAI(args),
+    lateAmount: true,
+    recordLink: true,
+    acceptsText: true,
+    textWhat: 'thông tin chuyển khoản ngân hàng VN',
+    classifyText: async ({ text }) => (Utils.parseTransferInfoForVietQr(text) ? true : false),
+    renderVietQr: true,
+  },
 };
 
 class BankTransactionUserbot {
@@ -1046,6 +1060,14 @@ class BankTransactionUserbot {
         }
         await this.handlePicFwdCommand('pic4', args, chatId, messageId);
         break;
+
+      case '/pic5':
+        if (!this.isOwnerOrAdmin(originalMessage.senderId?.toString())) {
+          await this.sendReply(chatId, messageId, '');
+          return;
+        }
+        await this.handlePicFwdCommand('pic5', args, chatId, messageId);
+        break;
       
       case '/trigger':
         if (!this.isOwnerOrAdmin(originalMessage.senderId?.toString())) {
@@ -1846,6 +1868,7 @@ class BankTransactionUserbot {
 /pic2 - Cấu hình pic2 👑
 /pic3 - QR ngân hàng VN nhóm A → nhóm B 👑
 /pic4 - Bill chuyển khoản VND nhóm A → nhóm B 👑
+/pic5 - Tạo VietQR (có số tiền) nhóm A → nhóm B 👑
 /trigger - Whitelist mirror 1/2/3 (nhóm B) 👑
 /setforward - Thiết lập auto-forward 👑
 /setforward2 - Thiết lập global forward 👑
@@ -1938,8 +1961,12 @@ Ví dụ: /pic3 on -1001111111111 -1002222222222 123456789,@user Ghi chú thêm
 
 **Commands - Pic4 (bill chuyển khoản VND nhóm A → nhóm B, 👑 admin):**
 Giống hệt /pic3 (on, add, del, list, off) nhưng AI xác nhận ảnh là bill chuyển khoản VND mới gửi sang B. Số thứ tự #N tính riêng.
-**Liên kết Pic3 ↔ Pic4:** nếu pic4 có nhóm ngược với một pic3 (pic3 A→B, pic4 B→A, vd \`/pic3 on A B ...\` và \`/pic4 on B A ...\`), khi bill từ B gửi về A bot dùng AI đọc số tiền, STK, tên, ngân hàng trên bill và so với QR pic3 chưa có bill; xác định được đúng 1 QR thì bill được gửi dạng **reply vào QR gốc ở nhóm A**, không đủ thông tin thì gửi bình thường (không reply). Dữ liệu QR lưu 72 giờ trong file pic-links.json.
+**Liên kết Pic3/Pic5 ↔ Pic4:** nếu pic4 có nhóm ngược với một pic3 hoặc pic5 (A→B, pic4 B→A), khi bill từ B gửi về A bot khớp QR chưa có bill rồi **reply vào QR gốc ở nhóm A**. Dữ liệu QR lưu 72 giờ trong file pic-links.json.
 Ví dụ: /pic4 on -1001111111111 -1002222222222 123456789,@user Ghi chú thêm
+
+**Commands - Pic5 (tạo VietQR có số tiền, nhóm A → nhóm B, 👑 admin):**
+Giống /pic3 (on, add, del, list, off) nhưng bot **không forward ảnh gốc**: từ ảnh QR hoặc text STK/tên/bank/tiền (kiểu /qr on), bot tạo ảnh VietQR compact2 (có amount trên ảnh nếu có số tiền) rồi gửi sang B + #N. Vẫn ghi pic-links để pic4 khớp bill.
+Ví dụ: /pic5 on -1001111111111 -1002222222222 123456789,@user
 
 **Lưu ý Pic2:** chỉ chạy khi user gửi **ảnh** (không tính sticker). Nhiều rule cùng khớp một user → dùng rule **đầu tiên** trong list (một reply cho một tin ảnh).
 **Pic2 với id userbot (\`self\` hoặc id của chính bot):** reply nội dung X được gửi xong sẽ tự xóa sau 1 giây (dùng làm tín hiệu cho bot khác, vd bot kế toán). Rule cho user khác không bị xóa.
@@ -3765,22 +3792,26 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
           seq: link.seq,
         };
       } else {
-        const bySource = this.settings.pic3Settings || {};
-        outer: for (const rules of Object.values(bySource)) {
-          for (const rule of Array.isArray(rules) ? rules : []) {
-            if (!destAlts.has(String(rule.destGroupId))) continue;
-            const entry = (Array.isArray(rule.sent) ? rule.sent : []).find(
-              (e) => Number(e.destMessageId) === replyId
-            );
-            if (entry) {
-              mapping = {
-                sourceGroupId: entry.sourceGroupId,
-                sourceMsgId: entry.sourceMessageId,
-                seq: entry.seq,
-              };
-              break outer;
+        for (const settingsKey of ['pic3Settings', 'pic5Settings']) {
+          const bySource = this.settings[settingsKey] || {};
+          outer: for (const rules of Object.values(bySource)) {
+            for (const rule of Array.isArray(rules) ? rules : []) {
+              if (!destAlts.has(String(rule.destGroupId))) continue;
+              const entry = (Array.isArray(rule.sent) ? rule.sent : []).find(
+                (e) => Number(e.destMessageId) === replyId
+              );
+              if (entry) {
+                mapping = {
+                  sourceGroupId: entry.sourceGroupId,
+                  sourceMsgId: entry.sourceMessageId,
+                  seq: entry.seq,
+                };
+                break outer;
+              }
             }
+            if (mapping) break;
           }
+          if (mapping) break;
         }
       }
       if (!mapping) return false;
@@ -3788,20 +3819,23 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       const { sourceGroupId, sourceMsgId, seq } = mapping;
       const maintKey = `pic3maint_${sourceGroupId}_${sourceMsgId}`;
       if (this.processedMessages.has(maintKey)) {
-        Utils.log(`⏭️ Pic3 bảo trì: đã reply cho ${sourceGroupId}/${sourceMsgId}`);
+        Utils.log(`⏭️ Pic bảo trì: đã reply cho ${sourceGroupId}/${sourceMsgId}`);
         return true;
       }
 
       Utils.log(
-        `🛠️ Pic3 bảo trì: B ${destChatId}/${replyToMsgId}${seq != null ? ` #${seq}` : ''} "${text}" → A ${sourceGroupId}/${sourceMsgId}`
+        `🛠️ Pic bảo trì: B ${destChatId}/${replyToMsgId}${seq != null ? ` #${seq}` : ''} "${text}" → A ${sourceGroupId}/${sourceMsgId}`
       );
 
       const result = await this.sendForwardMirrorReply(sourceGroupId, sourceMsgId, '这个转不了');
       this.processedMessages.set(maintKey, Date.now());
       await this.reactHeart(result.peerGid, sourceMsgId, '👎');
+      if (message.id != null) {
+        await this.reactHeart(destChatId, message.id, '👌');
+      }
 
       Utils.log(
-        `✅ Pic3 bảo trì OK: A ${result.peerGid} msg#${result.sentId} replyTo=#${result.replyTo} +👎`
+        `✅ Pic bảo trì OK: A ${result.peerGid} msg#${result.sentId} replyTo=#${result.replyTo} +👎; B +👌`
       );
       return true;
     } catch (error) {
@@ -6026,7 +6060,9 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       const isPhoto = Utils.hasPhoto(message);
       if (!isPhoto) {
         if (!kind.acceptsText) return;
-        if (!Utils.looksLikeTransferInfoText(message.message || message.text || '')) return;
+        const rawText = message.message || message.text || '';
+        const looks = Utils.looksLikeTransferInfoText(rawText);
+        if (!looks && !(kind.renderVietQr && Utils.parseTransferInfoForVietQr(rawText))) return;
       }
       const chatId = Utils.getMessageChatId(message);
       if (!chatId) return;
@@ -6065,6 +6101,20 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     }
   }
 
+  async extractPic5InfoFromPhoto(buffer, mime, message) {
+    const captionAmount = Utils.parseVndAmount(message.message || message.text || '');
+    const qr = buffer ? Utils.decodeVietQr(buffer) : null;
+    const ai = await Utils.extractTransferInfoOpenAI({
+      apiKey: config.openaiApiKey,
+      model: config.openaiModel,
+      imageBuffer: buffer,
+      mime,
+      role: 'qr',
+      tag: 'Pic5',
+    });
+    return Utils.mergeQrInfo({ ai, qr, captionAmount });
+  }
+
   async forwardPicFwdPhoto(kindKey, message, chatId, rule) {
     const kind = this.picKind(kindKey);
     let buffer = null;
@@ -6095,6 +6145,25 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       return;
     }
 
+    let sendBuffer = buffer;
+    let sendMime = mime;
+    let seedInfo = null;
+    if (kind.renderVietQr) {
+      seedInfo = await this.extractPic5InfoFromPhoto(buffer, mime, message);
+      const built = await Utils.buildVietQrPng(seedInfo || {});
+      if (!built.ok) {
+        Utils.log(`⏭️ ${kind.label}: không tạo được VietQR (${built.reason}) ${chatId}/${message.id}`);
+        return;
+      }
+      sendBuffer = built.buffer;
+      sendMime = 'image/png';
+      seedInfo = { ...(seedInfo || {}), ...built.info };
+      Utils.log(
+        `🏦 ${kind.label}: VietQR stk=${Utils.maskAccount(seedInfo.account || '')} nh=${seedInfo.bank || '-'} ` +
+          `tiền=${seedInfo.amount || '-'} ← ${chatId}/${message.id}`
+      );
+    }
+
     let linked = null;
     if (kind.linkToPic3) {
       try {
@@ -6109,8 +6178,8 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     let sentMessage = null;
     try {
       const { CustomFile } = require('telegram/client/uploads');
-      const ext = mime.split('/')[1] || 'jpg';
-      const file = new CustomFile(`${kind.cmd}.${ext}`, buffer.length, '', buffer);
+      const ext = sendMime.split('/')[1] || 'jpg';
+      const file = new CustomFile(`${kind.cmd}.${ext}`, sendBuffer.length, '', sendBuffer);
       this.markPicFwdOutbound(rule.destGroupId);
       try {
         sentMessage = await this.client.sendFile(rule.destGroupId, {
@@ -6151,11 +6220,14 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       Utils.saveSettings(this.settings);
     }
     if (sentId && kind.recordLink) {
-      this.recordPicLink(rule, chatId, message, sentId, seq, { buffer, mime }).catch((error) =>
-        Utils.log(`⚠️ ${kind.label}: không lưu liên kết QR: ${error.message}`)
-      );
+      this.recordPicLink(rule, chatId, message, sentId, seq, {
+        buffer: sendBuffer,
+        mime: sendMime,
+        seedInfo,
+        tag: kind.label,
+      }).catch((error) => Utils.log(`⚠️ ${kind.label}: không lưu liên kết QR: ${error.message}`));
     }
-    if (sentId && kind.lateAmount && !Utils.hasAmountInText(message.message || message.text || '')) {
+    if (sentId && kind.lateAmount && !Utils.hasAmountInText(message.message || message.text || '') && !(seedInfo && seedInfo.amount)) {
       await this.registerPicFwdPending(kindKey, message, chatId, rule, sentId, seq);
     }
     if (sentId) {
@@ -6183,6 +6255,71 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
           ? `⏭️ ${kind.label}: tin text ${chatId}/${message.id} không phải ${kind.textWhat}`
           : `⚠️ ${kind.label}: không phân loại được tin text ${chatId}/${message.id}, không gửi`
       );
+      return;
+    }
+
+    if (kind.renderVietQr) {
+      const parsed = Utils.parseTransferInfoForVietQr(text);
+      if (!parsed) {
+        Utils.log(`⏭️ ${kind.label}: parse text thất bại ${chatId}/${message.id}`);
+        return;
+      }
+      const seedInfo = {
+        account: parsed.accountNumber,
+        name: parsed.accountName,
+        bank: parsed.bankName,
+        bin: parsed.bankCode,
+        amount: parsed.amount > 0 ? parsed.amount : null,
+        remark: parsed.remark || '',
+      };
+      const built = await Utils.buildVietQrPng(seedInfo);
+      if (!built.ok) {
+        Utils.log(`⏭️ ${kind.label}: không tạo được VietQR từ text (${built.reason}) ${chatId}/${message.id}`);
+        return;
+      }
+      const seq = Utils.nextPicFwdSeq(rule);
+      const caption = Utils.buildPic3Caption(text, rule.caption, seq);
+      let sentMessage = null;
+      try {
+        const { CustomFile } = require('telegram/client/uploads');
+        const file = new CustomFile(`${kind.cmd}.png`, built.buffer.length, '', built.buffer);
+        this.markPicFwdOutbound(rule.destGroupId);
+        sentMessage = await this.client.sendFile(rule.destGroupId, { file, caption });
+        this.markPicFwdOutbound(rule.destGroupId);
+      } catch (error) {
+        Utils.log(`❌ ${kind.label} không gửi được VietQR sang ${rule.destGroupId}: ${error.message}`);
+        return;
+      }
+
+      Utils.commitPicFwdSeq(rule, seq);
+      Utils.saveSettings(this.settings);
+      Utils.log(`${kind.emoji} ${kind.label} #${seq} (text→VietQR): ${chatId}/${message.id} → ${rule.destGroupId}`);
+      await this.reactHeart(chatId, message.id);
+
+      const sentId = Array.isArray(sentMessage) ? sentMessage[0]?.id : sentMessage?.id;
+      if (sentId) {
+        Utils.recordPicFwdSent(rule, { seq, destMessageId: sentId, sourceGroupId: chatId, sourceMessageId: message.id });
+        Utils.saveSettings(this.settings);
+      }
+      if (sentId && kind.recordLink) {
+        this.recordPicLink(rule, chatId, message, sentId, seq, {
+          buffer: built.buffer,
+          mime: 'image/png',
+          text,
+          seedInfo: { ...seedInfo, ...built.info },
+          tag: kind.label,
+        }).catch((error) => Utils.log(`⚠️ ${kind.label}: không lưu liên kết QR: ${error.message}`));
+      }
+      if (sentId && kind.lateAmount && !seedInfo.amount) {
+        await this.registerPicFwdPending(kindKey, message, chatId, rule, sentId, seq);
+      }
+      if (sentId) {
+        try {
+          await this.triggerPic2ForForwardedPhotos(rule.destGroupId, [sentId]);
+        } catch (error) {
+          Utils.log(`⚠️ ${kind.label}: không kích được Pic2 ở ${rule.destGroupId}: ${error.message}`);
+        }
+      }
       return;
     }
 
@@ -6215,8 +6352,12 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     }
   }
 
-  async recordPicLink(rule, chatId, message, destMessageId, seq, { buffer, mime, text } = {}) {
-    const captionAmount = Utils.parseVndAmount(message.message || message.text || '');
+  async recordPicLink(rule, chatId, message, destMessageId, seq, { buffer, mime, text, seedInfo, tag } = {}) {
+    const label = tag || 'Pic3';
+    const captionAmount =
+      (seedInfo && seedInfo.amount) ||
+      Utils.parseVndAmount(message.message || message.text || '') ||
+      null;
     const record = {
       id: `${rule.id}_${destMessageId}`,
       ruleId: rule.id,
@@ -6226,13 +6367,37 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       destMessageId,
       seq,
       captionAmount,
-      info: { amount: captionAmount || null, account: null, name: null, bank: null },
+      info: {
+        amount: captionAmount || null,
+        account: seedInfo?.account || null,
+        name: seedInfo?.name || null,
+        bank: seedInfo?.bank || null,
+        ...(seedInfo?.bin ? { bin: seedInfo.bin } : {}),
+      },
       createdAt: Date.now(),
       billedAt: null,
     };
     this.picLinks.push(record);
     Utils.savePicLinks(this.picLinks);
     Utils.savePicDebugImage('qr', buffer, mime, `${chatId}_${message.id}`);
+
+    if (seedInfo && seedInfo.account && (seedInfo.bin || seedInfo.bank)) {
+      record.info = {
+        amount: seedInfo.amount || captionAmount || null,
+        account: seedInfo.account,
+        name: seedInfo.name || null,
+        bank: seedInfo.bank || null,
+        ...(seedInfo.bin ? { bin: seedInfo.bin } : {}),
+      };
+      record.qrDecoded = true;
+      Utils.savePicLinks(this.picLinks);
+      Utils.log(
+        `🔎 ${label} #${seq}: VietQR sẵn → tiền=${record.info.amount || '-'} ` +
+          `stk=${record.info.account ? Utils.maskAccount(record.info.account) : '-'} ` +
+          `tên=${record.info.name || '-'} nh=${record.info.bank || '-'}`
+      );
+      return;
+    }
 
     const qr = buffer ? Utils.decodeVietQr(buffer) : null;
     const ai = await Utils.extractTransferInfoOpenAI({
@@ -6242,17 +6407,17 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       mime,
       text,
       role: 'qr',
-      tag: 'Pic3',
+      tag: label,
     });
     const captionNow = record.captionAmount;
     record.info = Utils.mergeQrInfo({ ai, qr, captionAmount: captionNow });
     record.qrDecoded = !!qr;
     if (qr && qr.amount && captionNow && qr.amount !== captionNow) {
-      Utils.log(`⚠️ Pic3 #${seq}: số tiền caption ${captionNow} khác mã QR ${qr.amount}, lấy theo caption`);
+      Utils.log(`⚠️ ${label} #${seq}: số tiền caption ${captionNow} khác mã QR ${qr.amount}, lấy theo caption`);
     }
     Utils.savePicLinks(this.picLinks);
     Utils.log(
-      `🔎 Pic3 #${seq}: QR ${qr ? 'đọc được mã' : 'không đọc được mã'}, AI ${ai ? 'ok' : 'null'} → ` +
+      `🔎 ${label} #${seq}: QR ${qr ? 'đọc được mã' : 'không đọc được mã'}, AI ${ai ? 'ok' : 'null'} → ` +
         `tiền=${record.info.amount || '-'} stk=${record.info.account ? Utils.maskAccount(record.info.account) : '-'} ` +
         `tên=${record.info.name || '-'} nh=${record.info.bank || '-'}`
     );
@@ -6344,16 +6509,41 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
   async applyPicFwdLateAmount(entry, originalText) {
     const kind = this.picKind(entry.kindKey);
     const caption = Utils.buildPic3Caption(originalText, entry.rule.caption, entry.seq);
+    const amount = Utils.parseVndAmount(originalText);
     try {
-      await this.client.editMessage(entry.destGroupId, { message: entry.destMessageId, text: caption });
-      this.updatePicLinkAmount(entry.rule, entry.destMessageId, originalText);
+      if (kind.renderVietQr) {
+        const record = this.picLinks.find(
+          (r) => r.ruleId === entry.rule.id && r.destMessageId === entry.destMessageId
+        );
+        const base = { ...(record?.info || {}), amount: amount || record?.info?.amount || null };
+        const built = await Utils.buildVietQrPng(base);
+        if (!built.ok) {
+          Utils.log(`❌ ${kind.label} #${entry.seq}: late amount nhưng không tạo lại VietQR (${built.reason})`);
+          return false;
+        }
+        const { CustomFile } = require('telegram/client/uploads');
+        const file = new CustomFile(`${kind.cmd}.png`, built.buffer.length, '', built.buffer);
+        await this.client.editMessage(entry.destGroupId, {
+          message: entry.destMessageId,
+          file,
+          text: caption,
+        });
+        this.updatePicLinkAmount(entry.rule, entry.destMessageId, originalText);
+        if (record) {
+          record.info = { ...(record.info || {}), ...built.info, amount: amount || built.info.amount };
+          Utils.savePicLinks(this.picLinks);
+        }
+      } else {
+        await this.client.editMessage(entry.destGroupId, { message: entry.destMessageId, text: caption });
+        this.updatePicLinkAmount(entry.rule, entry.destMessageId, originalText);
+      }
       Utils.log(
         `${kind.emoji} ${kind.label} #${entry.seq}: bổ sung số tiền ${entry.chatId}/${entry.sourceMessageId} → ${entry.destGroupId}/${entry.destMessageId}`
       );
       return true;
     } catch (error) {
       if (!/MESSAGE_NOT_MODIFIED/i.test(String(error.message))) {
-        Utils.log(`❌ ${kind.label} không sửa được caption ở ${entry.destGroupId}: ${error.message}`);
+        Utils.log(`❌ ${kind.label} không sửa được tin ở ${entry.destGroupId}: ${error.message}`);
       }
       return false;
     }
