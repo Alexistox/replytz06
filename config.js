@@ -39,9 +39,13 @@ module.exports = {
   aiProvider: process.env.AI_PROVIDER || 'openai',
   openaiApiKey: process.env.OPENAI_API_KEY || '',
   openaiModel: process.env.OPENAI_MODEL || 'gpt-4o-mini',
-  // Pic/card vision: ưu tiên OpenRouter (Gemini) nếu có key
+  // Pic/card vision: ưu tiên OpenRouter (Gemini → Qwen) nếu có key
   openrouterApiKey: process.env.OPENROUTER_API_KEY || '',
   openrouterModel: process.env.OPENROUTER_MODEL || 'google/gemini-2.5-flash-lite',
+  openrouterFallbackModels: String(process.env.OPENROUTER_FALLBACK_MODELS || 'qwen/qwen3.7-flash')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean),
   openrouterBaseUrl: process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1',
   anthropicApiKey: process.env.ANTHROPIC_API_KEY || '',
   xaiApiKey: process.env.XAI_API_KEY || '',
