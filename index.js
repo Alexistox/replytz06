@@ -650,7 +650,8 @@ class BankTransactionUserbot {
       if (message.replyTo) {
         const mirrored = await this.checkForwardMirrorReply(message);
         if (!mirrored) {
-          await this.checkAutoForwardMessage(message);
+          const maint = await this.checkPic3MaintenanceReply(message);
+          if (!maint) await this.checkAutoForwardMessage(message);
         }
       }
 
@@ -3725,6 +3726,83 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
    * Chỉ user (hoặc bot) đã /trigger cho nhóm B mới được kích.
    * @returns {boolean} true nếu đã mirror (hoặc đã xử lý/skip có chủ đích)
    */
+  /**
+   * Pic3: ở nhóm B reply tin bot bằng "bảo trì" / "không chuyển được" → reply tin gốc ở A: 这个转不了.
+   * @returns {boolean} true nếu đã xử lý (hoặc đã gửi trước đó)
+   */
+  async checkPic3MaintenanceReply(message) {
+    try {
+      if (!message) return false;
+
+      const text = (message.message || message.text || '').trim();
+      if (!Utils.isPic3MaintenanceReplyText(text)) return false;
+
+      const replyToMsgId = message.replyTo?.replyToMsgId;
+      if (!replyToMsgId) return false;
+
+      const destChatId = Utils.getMessageChatId(message) || String(message.chatId || '');
+      if (!destChatId) return false;
+
+      const destAlts = new Set(Utils.getAlternateGroupIds(destChatId));
+      const replyId = Number(replyToMsgId);
+
+      let mapping = null;
+      const link = (this.picLinks || []).find(
+        (r) =>
+          Number(r.destMessageId) === replyId &&
+          destAlts.has(String(r.destGroupId))
+      );
+      if (link) {
+        mapping = {
+          sourceGroupId: link.sourceGroupId,
+          sourceMsgId: link.sourceMessageId,
+          seq: link.seq,
+        };
+      } else {
+        const bySource = this.settings.pic3Settings || {};
+        outer: for (const rules of Object.values(bySource)) {
+          for (const rule of Array.isArray(rules) ? rules : []) {
+            if (!destAlts.has(String(rule.destGroupId))) continue;
+            const entry = (Array.isArray(rule.sent) ? rule.sent : []).find(
+              (e) => Number(e.destMessageId) === replyId
+            );
+            if (entry) {
+              mapping = {
+                sourceGroupId: entry.sourceGroupId,
+                sourceMsgId: entry.sourceMessageId,
+                seq: entry.seq,
+              };
+              break outer;
+            }
+          }
+        }
+      }
+      if (!mapping) return false;
+
+      const { sourceGroupId, sourceMsgId, seq } = mapping;
+      const maintKey = `pic3maint_${sourceGroupId}_${sourceMsgId}`;
+      if (this.processedMessages.has(maintKey)) {
+        Utils.log(`⏭️ Pic3 bảo trì: đã reply cho ${sourceGroupId}/${sourceMsgId}`);
+        return true;
+      }
+
+      Utils.log(
+        `🛠️ Pic3 bảo trì: B ${destChatId}/${replyToMsgId}${seq != null ? ` #${seq}` : ''} "${text}" → A ${sourceGroupId}/${sourceMsgId}`
+      );
+
+      const result = await this.sendForwardMirrorReply(sourceGroupId, sourceMsgId, '这个转不了');
+      this.processedMessages.set(maintKey, Date.now());
+
+      Utils.log(
+        `✅ Pic3 bảo trì OK: A ${result.peerGid} msg#${result.sentId} replyTo=#${result.replyTo}`
+      );
+      return true;
+    } catch (error) {
+      Utils.log(`❌ Lỗi Pic3 bảo trì reply: ${error.message}`);
+      return false;
+    }
+  }
+
   async checkForwardMirrorReply(message) {
     try {
       if (!message) return false;

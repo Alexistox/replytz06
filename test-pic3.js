@@ -413,6 +413,19 @@ const { PIC_FORWARD_KINDS, T } = new Function(
   assert.strictEqual(ok({ amount: 20000, account: '0867417913', name: 'LE VAN A', bank: 'MBBANK' }), -1, 'khác tên thì không khớp');
   assert.strictEqual(ok({ amount: 30000, account: '0867417913', name: 'TRINH THI NHAT NU', bank: 'MBBANK' }), -1, 'khác tiền thì không khớp');
 }
+{
+  const ok = [
+    'bảo trì', 'baotri', 'bảo tri', 'bao trì', 'BẢO TRÌ', 'Bao Tri', 'BAOTRI',
+    'khong chuyen duoc', 'không chuyển được', 'KHONG CHUYEN DUOC', 'Khong Chuyen Duoc',
+  ];
+  for (const t of ok) {
+    assert.strictEqual(Utils.isPic3MaintenanceReplyText(t), true, `phải khớp: ${t}`);
+  }
+  assert.strictEqual(Utils.isPic3MaintenanceReplyText('bảo trì nhé'), false, 'câu dài không khớp');
+  assert.strictEqual(Utils.isPic3MaintenanceReplyText('ok'), false);
+  assert.strictEqual(Utils.isPic3MaintenanceReplyText(''), false);
+}
+
 console.log('pic3 tests OK');
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

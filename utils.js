@@ -589,6 +589,15 @@ class Utils {
     return t === '1' || t === '2' || t === '3';
   }
 
+  /** Pic3: reply ở nhóm B báo bảo trì / không chuyển được → mirror tiếng Trung ở A */
+  static isPic3MaintenanceReplyText(text) {
+    const compact = Utils.stripVi(text)
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .replace(/\s+/g, '')
+      .trim();
+    return compact === 'baotri' || compact === 'khongchuyenduoc';
+  }
+
   /** Chuẩn hóa user id cho /trigger (số, @user, self/me) → chuỗi lưu settings */
   static normalizeMirrorTriggerUserRef(userRef, botUser = null) {
     if (userRef == null) return '';
