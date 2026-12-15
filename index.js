@@ -6018,8 +6018,12 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       );
       return;
     }
-    if (!config.openaiApiKey) {
-      await this.sendReply(chatId, messageId, `❌ Thiếu OPENAI_API_KEY trong .env nên không kiểm tra được ảnh ${kind.what}`);
+    if (!Utils.hasVisionLlmKey()) {
+      await this.sendReply(
+        chatId,
+        messageId,
+        `❌ Thiếu OPENROUTER_API_KEY hoặc OPENAI_API_KEY trong .env nên không kiểm tra được ảnh ${kind.what}`
+      );
       return;
     }
     if (!this.settings[kind.settingsKey]) this.settings[kind.settingsKey] = {};
