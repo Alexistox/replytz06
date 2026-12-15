@@ -39,9 +39,9 @@ module.exports = {
   aiProvider: process.env.AI_PROVIDER || 'openai',
   openaiApiKey: process.env.OPENAI_API_KEY || '',
   openaiModel: process.env.OPENAI_MODEL || 'gpt-4o-mini',
-  // Pic/card vision: mặc định Google AI Studio gemini-2.5-flash-lite (VISION_PROVIDER=google).
+  // Pic/card vision: mặc định Google AI Studio gemini-3.5-flash-lite (VISION_PROVIDER=google).
   googleAiApiKey: process.env.GOOGLE_AI_API_KEY || process.env.GEMINI_API_KEY || '',
-  googleAiModel: process.env.GOOGLE_AI_MODEL || 'gemini-2.5-flash-lite',
+  googleAiModel: process.env.GOOGLE_AI_MODEL || 'gemini-3.5-flash-lite',
   googleAiBaseUrl:
     process.env.GOOGLE_AI_BASE_URL ||
     'https://generativelanguage.googleapis.com/v1beta/openai/',

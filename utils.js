@@ -1332,7 +1332,7 @@ class Utils {
 
   /**
    * Cấu hình LLM đọc ảnh (pic/card).
-   * Mặc định Google AI Studio gemini-2.5-flash-lite (VISION_PROVIDER=google).
+   * Mặc định Google AI Studio gemini-3.5-flash-lite (VISION_PROVIDER=google).
    * VISION_PROVIDER=openai|openrouter giữ đường cũ.
    */
   static getVisionLlmConfig({ preferOpenai = false } = {}) {
@@ -1347,7 +1347,7 @@ class Utils {
         return {
           provider: 'google',
           apiKey: key,
-          model: config.googleAiModel || 'gemini-2.5-flash-lite',
+          model: config.googleAiModel || 'gemini-3.5-flash-lite',
           baseUrl: String(
             config.googleAiBaseUrl ||
               'https://generativelanguage.googleapis.com/v1beta/openai/'
@@ -1379,7 +1379,7 @@ class Utils {
       return {
         provider: 'google',
         apiKey: config.googleAiApiKey,
-        model: config.googleAiModel || 'gemini-2.5-flash-lite',
+        model: config.googleAiModel || 'gemini-3.5-flash-lite',
         baseUrl: String(
           config.googleAiBaseUrl ||
             'https://generativelanguage.googleapis.com/v1beta/openai/'
@@ -1406,7 +1406,7 @@ class Utils {
     return {
       provider: 'google',
       apiKey: '',
-      model: 'gemini-2.5-flash-lite',
+      model: 'gemini-3.5-flash-lite',
       baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
       skipJsonResponseFormat: true,
     };
@@ -1547,7 +1547,7 @@ class Utils {
 
   /**
    * chat/completions JSON cho classify/extract ảnh.
-   * VISION_PROVIDER=google → chỉ Google AI Studio (gemini-2.5-flash-lite).
+   * VISION_PROVIDER=google → chỉ Google AI Studio (gemini-3.5-flash-lite).
    * openai|openrouter giữ chuỗi fallback cũ.
    * @returns {Promise<object|null>} raw API JSON hoặc null
    */
