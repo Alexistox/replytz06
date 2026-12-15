@@ -39,15 +39,17 @@ module.exports = {
   aiProvider: process.env.AI_PROVIDER || 'openai',
   openaiApiKey: process.env.OPENAI_API_KEY || '',
   openaiModel: process.env.OPENAI_MODEL || 'gpt-4o-mini',
-  // Pic/card vision: ưu tiên OpenRouter (Qwen → Gemini) nếu có key
+  // Pic/card vision: mặc định OpenAI (nhanh); VISION_PROVIDER=openrouter để dùng Qwen trước.
+  // Benchmark 2026-12-15 (bill Pic4): gpt-4o-mini ~2–3s, openrouter/qwen3.7-flash ~11–23s.
   openrouterApiKey: process.env.OPENROUTER_API_KEY || '',
   openrouterModel: process.env.OPENROUTER_MODEL || 'qwen/qwen3.7-flash',
-  // Để trống = không gọi Gemini (đang hay 429); chỉ Qwen rồi OpenAI.
+  // Để trống = không gọi Gemini (đang hay 429).
   openrouterFallbackModels: String(process.env.OPENROUTER_FALLBACK_MODELS || '')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean),
   openrouterBaseUrl: process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1',
+  visionProvider: String(process.env.VISION_PROVIDER || 'openai').toLowerCase(),
   anthropicApiKey: process.env.ANTHROPIC_API_KEY || '',
   xaiApiKey: process.env.XAI_API_KEY || '',
   aiModel: process.env.AI_MODEL || '',

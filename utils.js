@@ -1330,10 +1330,33 @@ class Utils {
     return `${clipped}\n${tail}`;
   }
 
-  /** Cấu hình LLM đọc ảnh (pic/card): OpenRouter+Gemini nếu có key, không thì OpenAI. */
+  /**
+   * Cấu hình LLM đọc ảnh (pic/card).
+   * Mặc định ưu tiên OpenAI (benchmark Pic4: gpt-4o-mini ~2–3s vs OpenRouter/Qwen ~11–23s).
+   * VISION_PROVIDER=openrouter để đảo lại (rẻ hơn, chậm hơn).
+   */
   static getVisionLlmConfig({ preferOpenai = false } = {}) {
     const config = require('./config');
-    if (!preferOpenai && config.openrouterApiKey) {
+    const prefer =
+      preferOpenai ||
+      String(process.env.VISION_PROVIDER || 'openai').toLowerCase() !== 'openrouter';
+    if (!prefer && config.openrouterApiKey) {
+      return {
+        provider: 'openrouter',
+        apiKey: config.openrouterApiKey,
+        model: config.openrouterModel || 'qwen/qwen3.7-flash',
+        baseUrl: String(config.openrouterBaseUrl || 'https://openrouter.ai/api/v1').replace(/\/$/, ''),
+      };
+    }
+    if (prefer && config.openaiApiKey) {
+      return {
+        provider: 'openai',
+        apiKey: config.openaiApiKey,
+        model: config.openaiModel || 'gpt-4o-mini',
+        baseUrl: 'https://api.openai.com/v1',
+      };
+    }
+    if (config.openrouterApiKey) {
       return {
         provider: 'openrouter',
         apiKey: config.openrouterApiKey,
@@ -1481,7 +1504,7 @@ class Utils {
 
   /**
    * chat/completions JSON cho classify/extract ảnh.
-   * OpenRouter (Qwen…) trước — timeout ngắn để fail-fast; rồi mới OpenAI (chậm hơn, tránh chờ OR 30s).
+   * Primary theo getVisionLlmConfig (mặc định OpenAI); fallback sang provider còn lại.
    * @returns {Promise<object|null>} raw API JSON hoặc null
    */
   static async visionChatCompletions({
@@ -1502,30 +1525,57 @@ class Utils {
     );
     const oaTimeout = Math.max(
       5000,
-      openaiTimeoutMs != null ? openaiTimeoutMs : Math.min(timeoutMs, 20000)
+      openaiTimeoutMs != null ? openaiTimeoutMs : Math.min(timeoutMs, 15000)
     );
-    if (cfg.provider === 'openrouter') {
+
+    const tryOpenRouter = async () => {
+      const config = require('./config');
+      if (!config.openrouterApiKey) return null;
+      const base = {
+        provider: 'openrouter',
+        apiKey: config.openrouterApiKey,
+        baseUrl: String(config.openrouterBaseUrl || 'https://openrouter.ai/api/v1').replace(/\/$/, ''),
+      };
       const models = Utils.getOpenRouterVisionModels();
       for (let i = 0; i < models.length; i++) {
         const model = models[i];
         const data = await Utils.visionChatCompletionsOnce(
-          { ...cfg, model },
+          { ...base, model },
           { messages, tag, timeoutMs: orTimeout }
         );
         if (data) return data;
         const next = models[i + 1];
         if (next) Utils.log(`⚠️ ${tag}: OpenRouter/${model} lỗi → thử ${next}`);
       }
-      const openaiCfg = Utils.getVisionLlmConfig({ preferOpenai: true });
+      return null;
+    };
+
+    const tryOpenAi = async () => {
+      const openaiCfg = {
+        provider: 'openai',
+        apiKey: require('./config').openaiApiKey || '',
+        model: require('./config').openaiModel || 'gpt-4o-mini',
+        baseUrl: 'https://api.openai.com/v1',
+      };
       if (!openaiCfg.apiKey) return null;
-      Utils.log(`⚠️ ${tag}: OpenRouter hết model → fallback OpenAI/${openaiCfg.model} (timeout ${oaTimeout}ms)`);
       return Utils.visionChatCompletionsOnce(openaiCfg, {
         messages,
         tag,
         timeoutMs: oaTimeout,
       });
+    };
+
+    if (cfg.provider === 'openai') {
+      const data = await tryOpenAi();
+      if (data) return data;
+      Utils.log(`⚠️ ${tag}: OpenAI lỗi → fallback OpenRouter`);
+      return tryOpenRouter();
     }
-    return Utils.visionChatCompletionsOnce(cfg, { messages, tag, timeoutMs: oaTimeout });
+
+    const data = await tryOpenRouter();
+    if (data) return data;
+    Utils.log(`⚠️ ${tag}: OpenRouter hết model → fallback OpenAI`);
+    return tryOpenAi();
   }
 
   /**
