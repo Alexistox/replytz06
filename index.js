@@ -6254,17 +6254,20 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     if (kind.renderVietQr) {
       seedInfo = await this.extractPic5InfoFromPhoto(buffer, mime, message);
       const built = await Utils.buildVietQrPng(seedInfo || {});
-      if (!built.ok) {
-        Utils.log(`⏭️ ${kind.label}: không tạo được VietQR (${built.reason}) ${chatId}/${message.id}`);
-        return;
+      if (built.ok) {
+        sendBuffer = built.buffer;
+        sendMime = 'image/png';
+        seedInfo = { ...(seedInfo || {}), ...built.info };
+        Utils.log(
+          `🏦 ${kind.label}: VietQR stk=${Utils.maskAccount(seedInfo.account || '')} nh=${seedInfo.bank || '-'} ` +
+            `tiền=${seedInfo.amount || '-'} ← ${chatId}/${message.id}`
+        );
+      } else {
+        // Lỗi tạo QR → gửi ảnh gốc như pic3
+        Utils.log(
+          `⚠️ ${kind.label}: không tạo được VietQR (${built.reason}), gửi ảnh gốc như pic3 ${chatId}/${message.id}`
+        );
       }
-      sendBuffer = built.buffer;
-      sendMime = 'image/png';
-      seedInfo = { ...(seedInfo || {}), ...built.info };
-      Utils.log(
-        `🏦 ${kind.label}: VietQR stk=${Utils.maskAccount(seedInfo.account || '')} nh=${seedInfo.bank || '-'} ` +
-          `tiền=${seedInfo.amount || '-'} ← ${chatId}/${message.id}`
-      );
     }
 
     let linked = null;
@@ -6363,67 +6366,69 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
 
     if (kind.renderVietQr) {
       const parsed = Utils.parseTransferInfoForVietQr(text);
-      if (!parsed) {
-        Utils.log(`⏭️ ${kind.label}: parse text thất bại ${chatId}/${message.id}`);
-        return;
-      }
-      const seedInfo = {
-        account: parsed.accountNumber,
-        name: parsed.accountName,
-        bank: parsed.bankName,
-        bin: parsed.bankCode,
-        amount: parsed.amount > 0 ? parsed.amount : null,
-        remark: parsed.remark || '',
-      };
-      const built = await Utils.buildVietQrPng(seedInfo);
-      if (!built.ok) {
-        Utils.log(`⏭️ ${kind.label}: không tạo được VietQR từ text (${built.reason}) ${chatId}/${message.id}`);
-        return;
-      }
-      const seq = Utils.nextPicFwdSeq(rule);
-      const caption = Utils.buildPic3Caption(text, rule.caption, seq);
-      let sentMessage = null;
-      try {
-        const { CustomFile } = require('telegram/client/uploads');
-        const file = new CustomFile(`${kind.cmd}.png`, built.buffer.length, '', built.buffer);
-        this.markPicFwdOutbound(rule.destGroupId);
-        sentMessage = await this.client.sendFile(rule.destGroupId, { file, caption });
-        this.markPicFwdOutbound(rule.destGroupId);
-      } catch (error) {
-        Utils.log(`❌ ${kind.label} không gửi được VietQR sang ${rule.destGroupId}: ${error.message}`);
-        return;
-      }
+      if (parsed) {
+        const seedInfo = {
+          account: parsed.accountNumber,
+          name: parsed.accountName,
+          bank: parsed.bankName,
+          bin: parsed.bankCode,
+          amount: parsed.amount > 0 ? parsed.amount : null,
+          remark: parsed.remark || '',
+        };
+        const built = await Utils.buildVietQrPng(seedInfo);
+        if (built.ok) {
+          const seq = Utils.nextPicFwdSeq(rule);
+          const caption = Utils.buildPic3Caption(text, rule.caption, seq);
+          let sentMessage = null;
+          try {
+            const { CustomFile } = require('telegram/client/uploads');
+            const file = new CustomFile(`${kind.cmd}.png`, built.buffer.length, '', built.buffer);
+            this.markPicFwdOutbound(rule.destGroupId);
+            sentMessage = await this.client.sendFile(rule.destGroupId, { file, caption });
+            this.markPicFwdOutbound(rule.destGroupId);
+          } catch (error) {
+            Utils.log(`❌ ${kind.label} không gửi được VietQR sang ${rule.destGroupId}: ${error.message}`);
+            return;
+          }
 
-      Utils.commitPicFwdSeq(rule, seq);
-      Utils.saveSettings(this.settings);
-      Utils.log(`${kind.emoji} ${kind.label} #${seq} (text→VietQR): ${chatId}/${message.id} → ${rule.destGroupId}`);
-      await this.reactHeart(chatId, message.id);
+          Utils.commitPicFwdSeq(rule, seq);
+          Utils.saveSettings(this.settings);
+          Utils.log(`${kind.emoji} ${kind.label} #${seq} (text→VietQR): ${chatId}/${message.id} → ${rule.destGroupId}`);
+          await this.reactHeart(chatId, message.id);
 
-      const sentId = Array.isArray(sentMessage) ? sentMessage[0]?.id : sentMessage?.id;
-      if (sentId) {
-        Utils.recordPicFwdSent(rule, { seq, destMessageId: sentId, sourceGroupId: chatId, sourceMessageId: message.id });
-        Utils.saveSettings(this.settings);
-      }
-      if (sentId && kind.recordLink) {
-        this.recordPicLink(rule, chatId, message, sentId, seq, {
-          buffer: built.buffer,
-          mime: 'image/png',
-          text,
-          seedInfo: { ...seedInfo, ...built.info },
-          tag: kind.label,
-        }).catch((error) => Utils.log(`⚠️ ${kind.label}: không lưu liên kết QR: ${error.message}`));
-      }
-      if (sentId && kind.lateAmount && !seedInfo.amount) {
-        await this.registerPicFwdPending(kindKey, message, chatId, rule, sentId, seq);
-      }
-      if (sentId) {
-        try {
-          await this.triggerPic2ForForwardedPhotos(rule.destGroupId, [sentId]);
-        } catch (error) {
-          Utils.log(`⚠️ ${kind.label}: không kích được Pic2 ở ${rule.destGroupId}: ${error.message}`);
+          const sentId = Array.isArray(sentMessage) ? sentMessage[0]?.id : sentMessage?.id;
+          if (sentId) {
+            Utils.recordPicFwdSent(rule, { seq, destMessageId: sentId, sourceGroupId: chatId, sourceMessageId: message.id });
+            Utils.saveSettings(this.settings);
+          }
+          if (sentId && kind.recordLink) {
+            this.recordPicLink(rule, chatId, message, sentId, seq, {
+              buffer: built.buffer,
+              mime: 'image/png',
+              text,
+              seedInfo: { ...seedInfo, ...built.info },
+              tag: kind.label,
+            }).catch((error) => Utils.log(`⚠️ ${kind.label}: không lưu liên kết QR: ${error.message}`));
+          }
+          if (sentId && kind.lateAmount && !seedInfo.amount) {
+            await this.registerPicFwdPending(kindKey, message, chatId, rule, sentId, seq);
+          }
+          if (sentId) {
+            try {
+              await this.triggerPic2ForForwardedPhotos(rule.destGroupId, [sentId]);
+            } catch (error) {
+              Utils.log(`⚠️ ${kind.label}: không kích được Pic2 ở ${rule.destGroupId}: ${error.message}`);
+            }
+          }
+          return;
         }
+        Utils.log(
+          `⚠️ ${kind.label}: không tạo được VietQR từ text (${built.reason}), gửi text như pic3 ${chatId}/${message.id}`
+        );
+      } else {
+        Utils.log(`⚠️ ${kind.label}: parse text thất bại, gửi text như pic3 ${chatId}/${message.id}`);
       }
-      return;
+      // fall through → gửi nguyên văn như pic3
     }
 
     const seq = Utils.nextPicFwdSeq(rule);
@@ -6620,21 +6625,26 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         );
         const base = { ...(record?.info || {}), amount: amount || record?.info?.amount || null };
         const built = await Utils.buildVietQrPng(base);
-        if (!built.ok) {
-          Utils.log(`❌ ${kind.label} #${entry.seq}: late amount nhưng không tạo lại VietQR (${built.reason})`);
-          return false;
-        }
-        const { CustomFile } = require('telegram/client/uploads');
-        const file = new CustomFile(`${kind.cmd}.png`, built.buffer.length, '', built.buffer);
-        await this.client.editMessage(entry.destGroupId, {
-          message: entry.destMessageId,
-          file,
-          text: caption,
-        });
-        this.updatePicLinkAmount(entry.rule, entry.destMessageId, originalText);
-        if (record) {
-          record.info = { ...(record.info || {}), ...built.info, amount: amount || built.info.amount };
-          Utils.savePicLinks(this.picLinks);
+        if (built.ok) {
+          const { CustomFile } = require('telegram/client/uploads');
+          const file = new CustomFile(`${kind.cmd}.png`, built.buffer.length, '', built.buffer);
+          await this.client.editMessage(entry.destGroupId, {
+            message: entry.destMessageId,
+            file,
+            text: caption,
+          });
+          this.updatePicLinkAmount(entry.rule, entry.destMessageId, originalText);
+          if (record) {
+            record.info = { ...(record.info || {}), ...built.info, amount: amount || built.info.amount };
+            Utils.savePicLinks(this.picLinks);
+          }
+        } else {
+          // Không tạo lại được QR → chỉ sửa caption như pic3
+          Utils.log(
+            `⚠️ ${kind.label} #${entry.seq}: late amount không tạo lại VietQR (${built.reason}), chỉ sửa caption`
+          );
+          await this.client.editMessage(entry.destGroupId, { message: entry.destMessageId, text: caption });
+          this.updatePicLinkAmount(entry.rule, entry.destMessageId, originalText);
         }
       } else {
         await this.client.editMessage(entry.destGroupId, { message: entry.destMessageId, text: caption });
