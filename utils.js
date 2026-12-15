@@ -1,5 +1,6 @@
 const fs = require('fs');
 const crypto = require('crypto');
+const { spawn } = require('child_process');
 const config = require('./config');
 const Storage = require('./storage');
 const VietQrLib = require('./lib/vietqr');
@@ -1373,6 +1374,67 @@ class Utils {
   }
 
   /**
+   * Thu nhỏ ảnh trước khi gửi vision (bill/QR screenshot thường 2–6MB → chậm + dễ timeout, nhất là OpenAI).
+   * Dùng ffmpeg nếu có; lỗi thì giữ ảnh gốc.
+   * @returns {Promise<{ buffer: Buffer, mime: string }>}
+   */
+  static shrinkVisionImage(imageBuffer, mime = 'image/jpeg', maxEdge = 1280) {
+    if (!Buffer.isBuffer(imageBuffer) || imageBuffer.length < 80_000) {
+      return Promise.resolve({ buffer: imageBuffer, mime: mime || 'image/jpeg' });
+    }
+    return new Promise((resolve) => {
+      const args = [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-i',
+        'pipe:0',
+        '-vf',
+        `scale=${maxEdge}:${maxEdge}:force_original_aspect_ratio=decrease`,
+        '-frames:v',
+        '1',
+        '-f',
+        'image2pipe',
+        '-vcodec',
+        'mjpeg',
+        '-q:v',
+        '6',
+        'pipe:1',
+      ];
+      let settled = false;
+      const chunks = [];
+      const child = spawn('ffmpeg', args, { stdio: ['pipe', 'pipe', 'pipe'] });
+      const finish = (out, outMime) => {
+        if (settled) return;
+        settled = true;
+        resolve({ buffer: out, mime: outMime });
+      };
+      const timer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch (_) {}
+        finish(imageBuffer, mime || 'image/jpeg');
+      }, 4000);
+      child.stdout.on('data', (d) => chunks.push(d));
+      child.on('error', () => {
+        clearTimeout(timer);
+        finish(imageBuffer, mime || 'image/jpeg');
+      });
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        const out = Buffer.concat(chunks);
+        if (code === 0 && out.length > 1000 && out.length < imageBuffer.length) {
+          finish(out, 'image/jpeg');
+        } else {
+          finish(imageBuffer, mime || 'image/jpeg');
+        }
+      });
+      child.stdin.on('error', () => {});
+      child.stdin.end(imageBuffer);
+    });
+  }
+
+  /**
    * Một lần gọi chat/completions.
    * @returns {Promise<object|null>}
    */
@@ -1387,6 +1449,7 @@ class Utils {
       headers['X-Title'] = 'ilsac-userbot';
     }
     const label = `${cfg.provider}/${cfg.model}`;
+    const t0 = Date.now();
     try {
       const res = await fetch(`${cfg.baseUrl}/chat/completions`, {
         method: 'POST',
@@ -1404,34 +1467,50 @@ class Utils {
         try {
           detail = String((await res.text()) || '').slice(0, 200);
         } catch (_) {}
-        Utils.log(`❌ ${tag} ${label} HTTP ${res.status}${detail ? `: ${detail}` : ''}`);
+        Utils.log(`❌ ${tag} ${label} HTTP ${res.status} ${Date.now() - t0}ms${detail ? `: ${detail}` : ''}`);
         return null;
       }
-      return await res.json();
+      const data = await res.json();
+      Utils.log(`⚡ ${tag}: ${label} ok ${Date.now() - t0}ms`);
+      return data;
     } catch (error) {
-      Utils.log(`❌ ${tag} ${label} lỗi: ${error.message}`);
+      Utils.log(`❌ ${tag} ${label} lỗi ${Date.now() - t0}ms: ${error.message}`);
       return null;
     }
   }
 
   /**
    * chat/completions JSON cho classify/extract ảnh.
-   * OpenRouter: Gemini → Qwen (và model fallback khác); rồi OpenAI nếu có key.
+   * OpenRouter (Qwen…) trước — timeout ngắn để fail-fast; rồi mới OpenAI (chậm hơn, tránh chờ OR 30s).
    * @returns {Promise<object|null>} raw API JSON hoặc null
    */
-  static async visionChatCompletions({ messages, tag, timeoutMs = 25000 }) {
+  static async visionChatCompletions({
+    messages,
+    tag,
+    timeoutMs = 25000,
+    openrouterTimeoutMs,
+    openaiTimeoutMs,
+  }) {
     const cfg = Utils.getVisionLlmConfig();
     if (!cfg.apiKey) {
       Utils.log(`❌ ${tag}: thiếu OPENROUTER_API_KEY hoặc OPENAI_API_KEY trong .env`);
       return null;
     }
+    const orTimeout = Math.max(
+      5000,
+      openrouterTimeoutMs != null ? openrouterTimeoutMs : Math.min(timeoutMs, 12000)
+    );
+    const oaTimeout = Math.max(
+      5000,
+      openaiTimeoutMs != null ? openaiTimeoutMs : Math.min(timeoutMs, 20000)
+    );
     if (cfg.provider === 'openrouter') {
       const models = Utils.getOpenRouterVisionModels();
       for (let i = 0; i < models.length; i++) {
         const model = models[i];
         const data = await Utils.visionChatCompletionsOnce(
           { ...cfg, model },
-          { messages, tag, timeoutMs }
+          { messages, tag, timeoutMs: orTimeout }
         );
         if (data) return data;
         const next = models[i + 1];
@@ -1439,10 +1518,14 @@ class Utils {
       }
       const openaiCfg = Utils.getVisionLlmConfig({ preferOpenai: true });
       if (!openaiCfg.apiKey) return null;
-      Utils.log(`⚠️ ${tag}: OpenRouter hết model → fallback OpenAI/${openaiCfg.model}`);
-      return Utils.visionChatCompletionsOnce(openaiCfg, { messages, tag, timeoutMs });
+      Utils.log(`⚠️ ${tag}: OpenRouter hết model → fallback OpenAI/${openaiCfg.model} (timeout ${oaTimeout}ms)`);
+      return Utils.visionChatCompletionsOnce(openaiCfg, {
+        messages,
+        tag,
+        timeoutMs: oaTimeout,
+      });
     }
-    return Utils.visionChatCompletionsOnce(cfg, { messages, tag, timeoutMs });
+    return Utils.visionChatCompletionsOnce(cfg, { messages, tag, timeoutMs: oaTimeout });
   }
 
   /**
@@ -1475,7 +1558,7 @@ class Utils {
   /** Hỏi OpenAI vision một câu hỏi true/false về ảnh. */
   static async classifyImageOpenAI({ apiKey, model, imageBuffer, mime, instruction, jsonKey, tag }) {
     if (!imageBuffer || !imageBuffer.length) return null;
-    const type = mime || 'image/jpeg';
+    const shrunk = await Utils.shrinkVisionImage(imageBuffer, mime || 'image/jpeg');
     return Utils.classifyOpenAI({
       apiKey,
       model,
@@ -1485,7 +1568,9 @@ class Utils {
         { type: 'text', text: instruction },
         {
           type: 'image_url',
-          image_url: { url: `data:${type};base64,${imageBuffer.toString('base64')}` },
+          image_url: {
+            url: `data:${shrunk.mime};base64,${shrunk.buffer.toString('base64')}`,
+          },
         },
       ],
     });
@@ -1930,19 +2015,28 @@ class Utils {
       'Chỉ trả JSON dạng {"amount": số nguyên VND hoặc null, "account": "chuỗi số tài khoản hoặc null (giữ dấu * nếu bị che)", "name": "tên hoặc null", "bank": "tên ngân hàng hoặc null"}.',
       'Không đoán: không thấy rõ thì để null.',
     ].join(' ');
-    const userContent = imageBuffer
+    let visionBuf = imageBuffer;
+    let visionMime = mime || 'image/jpeg';
+    if (imageBuffer && imageBuffer.length) {
+      const shrunk = await Utils.shrinkVisionImage(imageBuffer, visionMime);
+      visionBuf = shrunk.buffer;
+      visionMime = shrunk.mime;
+    }
+    const userContent = visionBuf
       ? [
           { type: 'text', text: instruction },
           {
             type: 'image_url',
-            image_url: { url: `data:${mime || 'image/jpeg'};base64,${imageBuffer.toString('base64')}` },
+            image_url: { url: `data:${visionMime};base64,${visionBuf.toString('base64')}` },
           },
         ]
       : `${instruction}\n\nTin nhắn:\n"""\n${String(text || '').trim()}\n"""`;
     try {
       const data = await Utils.visionChatCompletions({
         tag,
-        timeoutMs: 30000,
+        timeoutMs: 25000,
+        openrouterTimeoutMs: 12000,
+        openaiTimeoutMs: 18000,
         messages: [
           { role: 'system', content: 'Bạn chỉ trả JSON hợp lệ, không giải thích.' },
           { role: 'user', content: userContent },
@@ -1974,9 +2068,12 @@ class Utils {
       'Nếu không phải bill VND thì is_vnd_transfer_bill=false và các trường còn lại null. Không đoán.',
     ].join(' ');
     try {
+      const shrunk = await Utils.shrinkVisionImage(imageBuffer, mime || 'image/jpeg');
       const data = await Utils.visionChatCompletions({
         tag,
-        timeoutMs: 30000,
+        timeoutMs: 25000,
+        openrouterTimeoutMs: 12000,
+        openaiTimeoutMs: 18000,
         messages: [
           { role: 'system', content: 'Bạn chỉ trả JSON hợp lệ, không giải thích.' },
           {
@@ -1985,7 +2082,9 @@ class Utils {
               { type: 'text', text: instruction },
               {
                 type: 'image_url',
-                image_url: { url: `data:${mime || 'image/jpeg'};base64,${imageBuffer.toString('base64')}` },
+                image_url: {
+                  url: `data:${shrunk.mime};base64,${shrunk.buffer.toString('base64')}`,
+                },
               },
             ],
           },
