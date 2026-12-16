@@ -1943,15 +1943,16 @@ Tin định dạng giao dịch ngân hàng không dùng làm biểu thức.
 /pic3 del [nhóm A] [ruleId|số] [id1,id2,@user] — Bớt id khỏi rule
 /pic3 list [nhóm A] — Liệt kê rule
 /pic3 off [nhóm A] [ruleId|số] hoặc /pic3 off all [nhóm A] — Xóa rule
+/pic3 seq [nhóm A] [ruleId|số] [N] — Đặt số #N tiếp theo; tin sau đó là N+1, N+2
 Ví dụ: /pic3 on -1001111111111 -1002222222222 123456789,@user Ghi chú thêm
 
 **Commands - Pic4 (bill chuyển khoản VND nhóm A → nhóm B, 👑 admin):**
-Giống hệt /pic3 (on, add, del, list, off) nhưng AI xác nhận ảnh là bill chuyển khoản VND mới gửi sang B. Số thứ tự #N tính riêng.
+Giống hệt /pic3 (on, add, del, list, off, seq) nhưng AI xác nhận ảnh là bill chuyển khoản VND mới gửi sang B. Số thứ tự #N tính riêng.
 **Liên kết Pic3/Pic5 ↔ Pic4:** nếu pic4 có nhóm ngược với một pic3 hoặc pic5 (A→B, pic4 B→A), khi bill từ B gửi về A bot khớp QR chưa có bill rồi **reply vào QR gốc ở nhóm A**. Dữ liệu QR lưu 72 giờ trong file pic-links.json.
 Ví dụ: /pic4 on -1001111111111 -1002222222222 123456789,@user Ghi chú thêm
 
 **Commands - Pic5 (tạo VietQR có số tiền, nhóm A → nhóm B, 👑 admin):**
-Giống /pic3 (on, add, del, list, off) nhưng bot **không forward ảnh gốc**: từ ảnh QR hoặc text STK/tên/bank/tiền (kiểu /qr on), bot tạo ảnh VietQR compact2 (có amount trên ảnh nếu có số tiền) rồi gửi sang B + #N. Vẫn ghi pic-links để pic4 khớp bill.
+Giống /pic3 (on, add, del, list, off, seq) nhưng bot **không forward ảnh gốc**: từ ảnh QR hoặc text STK/tên/bank/tiền (kiểu /qr on), bot tạo ảnh VietQR compact2 (có amount trên ảnh nếu có số tiền) rồi gửi sang B + #N. Vẫn ghi pic-links để pic4 khớp bill.
 Đổi chế độ rule: \`/pic3 to5 [nhóm A] [ruleId|số|all]\` (pic3→pic5), \`/pic5 to3 [nhóm A] [ruleId|số|all]\` (pic5→pic3) — giữ id, allowed, #N.
 \`/pic5 noidung [nội dung]\` — ghi chú addInfo trên VietQR + hiện trên caption (toàn bot).
 \`/pic5 noidung [nhóm A] [nội dung]\` — ghi chú theo nhóm A (ưu tiên hơn toàn bot). \`off\` / trống để tắt.
@@ -5819,6 +5820,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
           `/${c} off [nhóm A] [ruleId|số]  |  /${c} off all [nhóm A]`,
           `/${c} add [nhóm A] [ruleId|số] [id1,id2,@user] — thêm id vào rule (giữ số thứ tự trong ngày)`,
           `/${c} del [nhóm A] [ruleId|số] [id1,id2,@user] — bớt id khỏi rule`,
+          `/${c} seq [nhóm A] [ruleId|số] [N] — đặt số #N tiếp theo (tin sau đó N+1, N+2)`,
           ...(c === 'pic3' || c === 'pic5'
             ? [
                 c === 'pic3'
@@ -5854,6 +5856,9 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     if (action === 'add' || action === 'del') {
       return this.handlePicFwdEditIdsCommand(kindKey, action, rest, chatId, messageId);
     }
+    if (action === 'seq') {
+      return this.handlePicFwdSeqCommand(kindKey, rest, chatId, messageId);
+    }
     if ((kindKey === 'pic3' && action === 'to5') || (kindKey === 'pic5' && action === 'to3')) {
       return this.handlePicFwdConvertCommand(kindKey, action, rest, chatId, messageId);
     }
@@ -5863,7 +5868,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     await this.sendReply(
       chatId,
       messageId,
-      `❗ Gõ /${c} để xem hướng dẫn, hoặc: /${c} on | off | list | add | del` +
+      `❗ Gõ /${c} để xem hướng dẫn, hoặc: /${c} on | off | list | add | del | seq` +
         (c === 'pic3' || c === 'pic5' ? ` | to${c === 'pic3' ? '5' : '3'}` : '') +
         (c === 'pic5' ? ' | noidung' : '')
     );
@@ -6104,6 +6109,42 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       messageId,
       `✅ Rule \`${rule.id}\`: bỏ ${removed} id\nId được phép: ${rule.allowed.join(', ')}`
     );
+  }
+
+  /** /picN seq [nhóm A] [ruleId|số] [N] — tin tiếp theo nhận #N, rồi N+1, N+2. */
+  async handlePicFwdSeqCommand(kindKey, args, chatId, messageId) {
+    const kind = this.picKind(kindKey);
+    const usage = `❗ /${kind.cmd} seq [nhóm A] [ruleId|số] [N]`;
+    const [groupId, selector, seqRaw] = args;
+    if (!groupId || !/^-?\d+$/.test(groupId) || !selector || seqRaw == null) {
+      await this.sendReply(chatId, messageId, usage);
+      return;
+    }
+    if (!/^\d+$/.test(String(seqRaw)) || parseInt(seqRaw, 10) < 1) {
+      await this.sendReply(chatId, messageId, `❌ N phải là số nguyên >= 1\n${usage}`);
+      return;
+    }
+    const next = parseInt(seqRaw, 10);
+    const key = this.picFwdGroupKey(kind, groupId);
+    const rules = key ? this.settings[kind.settingsKey][key] : null;
+    if (!Array.isArray(rules) || !rules.length) {
+      await this.sendReply(chatId, messageId, `❌ Không có rule ${kind.cmd} cho nhóm \`${groupId}\``);
+      return;
+    }
+    let rule = rules.find((r) => r.id === selector);
+    if (!rule && /^\d+$/.test(selector)) rule = rules[parseInt(selector, 10) - 1];
+    if (!rule) {
+      await this.sendReply(chatId, messageId, `❌ Không thấy rule \`${selector}\` trong nhóm \`${groupId}\``);
+      return;
+    }
+    Utils.setPicFwdNextSeq(rule, next);
+    Utils.saveSettings(this.settings);
+    await this.sendReply(
+      chatId,
+      messageId,
+      `✅ Rule \`${rule.id}\`: tin tiếp theo sẽ là #${next}, rồi #${next + 1}, #${next + 2}`
+    );
+    Utils.log(`🔢 ${kind.label} seq ${rule.id}: tin tiếp theo #${next}`);
   }
 
   async handlePicFwdOnCommand(kindKey, args, chatId, messageId) {

@@ -302,9 +302,15 @@ const { PIC_FORWARD_KINDS, T } = new Function(
   // Pic3 ↔ Pic4 liên kết
   const origSaveLinks = Utils.savePicLinks;
   const origExtract = Utils.extractTransferInfoOpenAI;
+  const origClassifyBill = Utils.classifyAndExtractVnBillOpenAI;
   Utils.savePicLinks = () => {};
   const extractQueue = [];
   Utils.extractTransferInfoOpenAI = async () => extractQueue.shift() || null;
+  Utils.classifyAndExtractVnBillOpenAI = async () => {
+    const info = extractQueue.shift();
+    if (!info) return null;
+    return { isBill: true, info };
+  };
   const sendOpts = [];
   const origSendFile = obj.client.sendFile;
   obj.client.sendFile = async (to, o) => { sendOpts.push({ to, replyTo: o.replyTo }); return origSendFile(to, o); };
@@ -338,8 +344,7 @@ const { PIC_FORWARD_KINDS, T } = new Function(
   assert.strictEqual(sendOpts[2].replyTo, undefined, 'thiếu thông tin → gửi thường');
   extractQueue.push(null);
   await obj.checkPicFwdMessage('pic4', billMsg(203));
-  assert.strictEqual(sendOpts[3].replyTo, undefined, 'AI lỗi → gửi thường');
-  assert.strictEqual(sendOpts.length, 4);
+  assert.strictEqual(sendOpts.length, 3, 'AI lỗi → không gửi');
 
   extractQueue.push(mkInfo({ amount: 500000, account: '0123456789' }));
   obj.client.sendFile = async (to, o) => {
@@ -392,6 +397,7 @@ const { PIC_FORWARD_KINDS, T } = new Function(
 
   Utils.savePicLinks = origSaveLinks;
   Utils.extractTransferInfoOpenAI = origExtract;
+  Utils.classifyAndExtractVnBillOpenAI = origClassifyBill;
   Utils.log = origLog;
   Utils.saveSettings = origSave;
   {
@@ -441,6 +447,34 @@ const { PIC_FORWARD_KINDS, T } = new Function(
   assert.strictEqual(Utils.nextPicFwdSeq(rule, nextDay), 1, 'ngày mới: đếm lại từ 1');
   Utils.commitPicFwdSeq(rule, 1, nextDay);
   assert.deepStrictEqual([rule.counter, rule.freeSeqs, rule.sent], [1, undefined, undefined]);
+}
+{
+  const day = Date.parse('2026-12-14T05:00:00Z');
+  const rule = { counter: 0 };
+  const send = (destId, now = day) => {
+    const seq = Utils.nextPicFwdSeq(rule, now);
+    Utils.commitPicFwdSeq(rule, seq, now);
+    Utils.recordPicFwdSent(rule, { seq, destMessageId: destId, sourceGroupId: '-100A', sourceMessageId: destId + 1000 }, now);
+    return seq;
+  };
+  assert.deepStrictEqual([send(1), send(2), send(3)], [1, 2, 3]);
+  Utils.releasePicFwdSeq(rule, (e) => e.destMessageId === 2, day);
+  assert.deepStrictEqual(rule.freeSeqs, [2]);
+  assert.strictEqual(Utils.setPicFwdNextSeq(rule, 20, day), true);
+  assert.strictEqual(rule.counter, 19);
+  assert.strictEqual(rule.freeSeqs, undefined);
+  assert.strictEqual(rule.sent, undefined);
+  assert.strictEqual(Utils.nextPicFwdSeq(rule, day), 20, 'sau khi set: tin tiếp theo là N');
+  assert.strictEqual(send(20), 20);
+  assert.strictEqual(send(21), 21, 'tin sau N là N+1');
+  assert.strictEqual(send(22), 22, 'tin sau nữa là N+2');
+  Utils.releasePicFwdSeq(rule, (e) => e.destMessageId === 21, day);
+  assert.strictEqual(send(23), 21, 'xoá tin gửi sau lệnh: lấp số trống');
+  assert.strictEqual(Utils.releasePicFwdSeq(rule, (e) => e.destMessageId === 2, day), null, 'xoá tin cũ trước lệnh không kéo số về');
+  assert.strictEqual(Utils.setPicFwdNextSeq(rule, 0, day), false);
+  assert.strictEqual(Utils.setPicFwdNextSeq(rule, 1.5, day), false);
+  const nextDay = day + 24 * 3600 * 1000;
+  assert.strictEqual(Utils.nextPicFwdSeq(rule, nextDay), 1, 'qua 0h VN vẫn reset về 1');
 }
 {
   const ok = [
