@@ -1225,10 +1225,10 @@ class Utils {
     return out;
   }
 
-  /** Nội dung tin ghim nhóm A: mỗi rule một dòng 已经发#N. Rỗng nếu không còn rule. */
+  /** Nội dung tin ghim nhóm A: mỗi rule một dòng #N. Rỗng nếu không còn rule. */
   static buildPicFwdPinText(settings, sourceGroupId, now = Date.now()) {
     return Utils.listPicFwdPinRules(settings, sourceGroupId)
-      .map((rule) => `已经发#${Utils.picFwdCounterToday(rule, now)}`)
+      .map((rule) => `#${Utils.picFwdCounterToday(rule, now)}`)
       .join('\n');
   }
 

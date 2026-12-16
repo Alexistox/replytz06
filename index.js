@@ -72,7 +72,7 @@ class BankTransactionUserbot {
     this.ratePending = new Map();
     this.picFwdQueues = new Map();
     this.picFwdPending = new Map(); // pic3 thiếu số tiền: chờ edit / tin kế tiếp để sửa caption ở nhóm B
-    this.picFwdPinTimers = new Map(); // nhóm A → timer gom cập nhật tin ghim 已经发#N
+    this.picFwdPinTimers = new Map(); // nhóm A → timer gom cập nhật tin ghim #N
     this.picFwdPinMidnightTimer = null;
     this.pic2AlbumPending = new Map(); // album pic2: chờ đủ ảnh rồi reply một lần vào album
     /** Cache tên nhóm / user cho các lệnh list: key → { value, until } */
@@ -5967,7 +5967,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
             : []),
           'Caption gửi sang B = caption gốc + caption riêng + số thứ tự (#N, reset về 1 lúc 0h giờ VN mỗi ngày). Gửi xong thả ❤ vào tin ở nhóm A.',
           ...(c === 'pic3' || c === 'pic5'
-            ? ['Nhóm A có một tin ghim 已经发#N cho Pic3 và Pic5. Bot gom cập nhật trong 5 giây rồi sửa số mới nhất.']
+            ? ['Nhóm A có một tin ghim #N cho Pic3 và Pic5. Bot gom cập nhật trong 5 giây rồi sửa số mới nhất.']
             : []),
           ...(c === 'pic5'
             ? ['Pic5: thêm dòng ghi chú noidung vào caption (cùng nội dung addInfo trên VietQR).']

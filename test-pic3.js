@@ -639,11 +639,11 @@ const { PIC_FORWARD_KINDS, T } = new Function(
       '-1001': [{ id: 'b', enabled: true, counter: 4, counterDate: Utils.vnDateKey(today) }],
     },
   };
-  assert.strictEqual(Utils.buildPicFwdPinText(pinSettings, '-1001', today), '已经发#12\n已经发#4');
-  assert.strictEqual(Utils.buildPicFwdPinText(pinSettings, '-1', today), '已经发#12\n已经发#4');
+  assert.strictEqual(Utils.buildPicFwdPinText(pinSettings, '-1001', today), '#12\n#4');
+  assert.strictEqual(Utils.buildPicFwdPinText(pinSettings, '-1', today), '#12\n#4');
   pinSettings.pic3Settings['-1001'][0].counterDate = Utils.vnDateKey(yesterday);
   pinSettings.pic5Settings['-1001'][0].counterDate = Utils.vnDateKey(yesterday);
-  assert.strictEqual(Utils.buildPicFwdPinText(pinSettings, '-1001', today), '已经发#0\n已经发#0', 'qua ngày VN thì tin ghim về #0');
+  assert.strictEqual(Utils.buildPicFwdPinText(pinSettings, '-1001', today), '#0\n#0', 'qua ngày VN thì tin ghim về #0');
   assert.strictEqual(Utils.buildPicFwdPinText({ pic3Settings: {}, pic5Settings: {} }, '-1001', today), '');
   assert.ok(Utils.msUntilNextVnMidnight(today) > 0);
 }
@@ -677,7 +677,7 @@ const { PIC_FORWARD_KINDS, T } = new Function(
   assert.strictEqual(sent.length, 0, 'chưa hết cửa sổ gom thì chưa gửi tin ghim');
   await new Promise((r) => setTimeout(r, 50));
   assert.strictEqual(sent.length, 1, 'gom trong cửa sổ thì chỉ gửi một tin ghim');
-  assert.strictEqual(sent[0].message, '已经发#3\n已经发#2');
+  assert.strictEqual(sent[0].message, '#3\n#2');
   assert.strictEqual(pins.length, 1);
   assert.strictEqual(pins[0].notify, false);
   assert.strictEqual(pinBot.settings.picFwdPins['-1001'].messageId, 501);
@@ -688,7 +688,7 @@ const { PIC_FORWARD_KINDS, T } = new Function(
   pinBot.schedulePicFwdPinUpdate('-1001');
   await new Promise((r) => setTimeout(r, 90));
   assert.strictEqual(pinEdits.length, 1, 'lần sau cũng gom thành một lần sửa');
-  assert.strictEqual(pinEdits[0].text, '已经发#4\n已经发#5');
+  assert.strictEqual(pinEdits[0].text, '#4\n#5');
 
   delete pinBot.settings.pic3Settings['-1001'];
   delete pinBot.settings.pic5Settings['-1001'];
