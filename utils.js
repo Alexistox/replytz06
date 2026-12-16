@@ -1214,22 +1214,51 @@ class Utils {
     return Math.max(0, next - vn);
   }
 
-  /** Rule Pic3 rồi Pic5 đang bật của nhóm A, mỗi rule một dòng tin ghim. */
-  static listPicFwdPinRules(settings, sourceGroupId) {
-    const out = [];
-    for (const key of ['pic3Settings', 'pic5Settings']) {
-      for (const rule of Utils.getPicFwdRulesForGroup(settings, key, sourceGroupId)) {
-        if (rule && rule.enabled !== false) out.push(rule);
-      }
-    }
-    return out;
+  static samePicGroup(left, right) {
+    if (left == null || right == null) return false;
+    const ids = new Set(Utils.getAlternateGroupIds(left).map(String));
+    return Utils.getAlternateGroupIds(right).some((id) => ids.has(String(id)));
   }
 
-  /** Nội dung tin ghim nhóm A: mỗi rule một dòng #N. Rỗng nếu không còn rule. */
-  static buildPicFwdPinText(settings, sourceGroupId, now = Date.now()) {
-    return Utils.listPicFwdPinRules(settings, sourceGroupId)
-      .map((rule) => `#${Utils.picFwdCounterToday(rule, now)}`)
-      .join('\n');
+  /** Nhóm đã /pin on, khớp cả id dạng -100…. */
+  static isPicFwdPinGroupEnabled(settings, groupId) {
+    const list = settings && settings.picFwdPinGroups;
+    if (!Array.isArray(list) || groupId == null) return false;
+    return list.some((gid) => Utils.samePicGroup(gid, groupId));
+  }
+
+  /**
+   * Tổng #N trong ngày: gửi đi và nhận về của một nhóm.
+   * Pic3/Pic5: nhóm nguồn gửi, nhóm đích nhận. Pic4: nhóm nguồn gửi bill, nhóm đích nhận bill.
+   */
+  static picFwdPinCounts(settings, groupId, now = Date.now()) {
+    let sent = 0;
+    let received = 0;
+    let qrSource = false;
+    for (const key of ['pic3Settings', 'pic5Settings', 'pic4Settings']) {
+      const all = settings?.[key] || {};
+      for (const [sourceId, rules] of Object.entries(all)) {
+        if (!Array.isArray(rules)) continue;
+        for (const rule of rules) {
+          if (!rule || rule.enabled === false) continue;
+          const n = Utils.picFwdCounterToday(rule, now);
+          if (Utils.samePicGroup(sourceId, groupId)) {
+            sent += n;
+            if (key !== 'pic4Settings') qrSource = true;
+          } else if (rule.destGroupId && Utils.samePicGroup(rule.destGroupId, groupId)) {
+            received += n;
+          }
+        }
+      }
+    }
+    return { sent, received, qrSource };
+  }
+
+  /** Tin ghim: nhóm gửi QR hiện ↑ trước, nhóm chỉ nhận QR hiện ↓ trước. */
+  static buildPicFwdPinText(settings, groupId, now = Date.now()) {
+    const { sent, received, qrSource } = Utils.picFwdPinCounts(settings, groupId, now);
+    if (qrSource) return `↑#${sent}\n↓#${received}`;
+    return `↓#${received}\n↑#${sent}`;
   }
 
   /** Bản ghi tin ghim đã lưu cho nhóm A, khớp cả id dạng -100…. */

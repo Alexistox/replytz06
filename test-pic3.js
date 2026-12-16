@@ -628,23 +628,28 @@ const { PIC_FORWARD_KINDS, T } = new Function(
 {
   const today = Date.now();
   const yesterday = today - 24 * 3600 * 1000;
+  const day = Utils.vnDateKey(today);
   const pinSettings = {
     pic3Settings: {
       '-1001': [
-        { id: 'a', enabled: true, counter: 12, counterDate: Utils.vnDateKey(today) },
-        { id: 'off', enabled: false, counter: 3, counterDate: Utils.vnDateKey(today) },
+        { id: 'a', enabled: true, destGroupId: '-1002', counter: 12, counterDate: day },
+        { id: 'off', enabled: false, destGroupId: '-1002', counter: 3, counterDate: day },
       ],
     },
     pic5Settings: {
-      '-1001': [{ id: 'b', enabled: true, counter: 4, counterDate: Utils.vnDateKey(today) }],
+      '-1001': [{ id: 'b', enabled: true, destGroupId: '-1002', counter: 4, counterDate: day }],
+    },
+    pic4Settings: {
+      '-1002': [{ id: 'c', enabled: true, destGroupId: '-1001', counter: 8, counterDate: day }],
     },
   };
-  assert.strictEqual(Utils.buildPicFwdPinText(pinSettings, '-1001', today), '#12\n#4');
-  assert.strictEqual(Utils.buildPicFwdPinText(pinSettings, '-1', today), '#12\n#4');
+  assert.strictEqual(Utils.buildPicFwdPinText(pinSettings, '-1001', today), '↑#16\n↓#8');
+  assert.strictEqual(Utils.buildPicFwdPinText(pinSettings, '-1', today), '↑#16\n↓#8');
+  assert.strictEqual(Utils.buildPicFwdPinText(pinSettings, '-1002', today), '↓#16\n↑#8');
   pinSettings.pic3Settings['-1001'][0].counterDate = Utils.vnDateKey(yesterday);
   pinSettings.pic5Settings['-1001'][0].counterDate = Utils.vnDateKey(yesterday);
-  assert.strictEqual(Utils.buildPicFwdPinText(pinSettings, '-1001', today), '#0\n#0', 'qua ngày VN thì tin ghim về #0');
-  assert.strictEqual(Utils.buildPicFwdPinText({ pic3Settings: {}, pic5Settings: {} }, '-1001', today), '');
+  pinSettings.pic4Settings['-1002'][0].counterDate = Utils.vnDateKey(yesterday);
+  assert.strictEqual(Utils.buildPicFwdPinText(pinSettings, '-1001', today), '↑#0\n↓#0', 'qua ngày VN thì tin ghim về #0');
   assert.ok(Utils.msUntilNextVnMidnight(today) > 0);
 }
 
@@ -655,47 +660,56 @@ const { PIC_FORWARD_KINDS, T } = new Function(
   const pinEdits = [];
   const pins = [];
   const unpins = [];
+  const replies = [];
   const pinBot = Object.assign(new T(), {
     settings: {
       pic3Settings: { '-1001': [{ id: 'ruleA', enabled: true, destGroupId: '-1002', counter: 1, counterDate: Utils.vnDateKey() }] },
       pic5Settings: { '-1001': [{ id: 'ruleB', enabled: true, destGroupId: '-1003', counter: 2, counterDate: Utils.vnDateKey() }] },
+      pic4Settings: { '-1002': [{ id: 'ruleC', enabled: true, destGroupId: '-1001', counter: 0, counterDate: Utils.vnDateKey() }] },
     },
     picFwdPinTimers: new Map(),
+    sendReply: async (_c, _m, text) => { replies.push(text); },
     client: {
-      sendMessage: async (to, o) => { sent.push({ to, message: o.message }); return { id: 501 }; },
-      editMessage: async (to, o) => { pinEdits.push({ to, message: o.message, text: o.text }); },
-      pinMessage: async (to, id, opt) => { pins.push({ to, id, notify: opt && opt.notify }); },
-      unpinMessage: async (to, id) => { unpins.push({ to, id }); },
+      sendMessage: async (to, o) => { sent.push({ to: String(to), message: o.message }); return { id: 500 + sent.length }; },
+      editMessage: async (to, o) => { pinEdits.push({ to: String(to), message: o.message, text: o.text }); },
+      pinMessage: async (to, id, opt) => { pins.push({ to: String(to), id, notify: opt && opt.notify }); },
+      unpinMessage: async (to, id) => { unpins.push({ to: String(to), id }); },
     },
   });
   pinBot.schedulePicFwdPinUpdate('-1001');
-  pinBot.settings.pic3Settings['-1001'][0].counter = 2;
-  pinBot.schedulePicFwdPinUpdate('-1001');
+  await new Promise((r) => setTimeout(r, 90));
+  assert.strictEqual(sent.length, 0, 'chưa /pin on thì không ghim');
+
+  await pinBot.handlePicFwdPinCommand(['on', '-1001,-1002'], 'c', 1);
+  assert.deepStrictEqual(pinBot.settings.picFwdPinGroups, ['-1001', '-1002']);
   pinBot.settings.pic3Settings['-1001'][0].counter = 3;
+  pinBot.schedulePicFwdPinUpdate('-1001');
   pinBot.schedulePicFwdPinUpdate('-1');
   await new Promise((r) => setTimeout(r, 30));
   assert.strictEqual(sent.length, 0, 'chưa hết cửa sổ gom thì chưa gửi tin ghim');
-  await new Promise((r) => setTimeout(r, 50));
-  assert.strictEqual(sent.length, 1, 'gom trong cửa sổ thì chỉ gửi một tin ghim');
-  assert.strictEqual(sent[0].message, '#3\n#2');
-  assert.strictEqual(pins.length, 1);
-  assert.strictEqual(pins[0].notify, false);
-  assert.strictEqual(pinBot.settings.picFwdPins['-1001'].messageId, 501);
+  await new Promise((r) => setTimeout(r, 80));
+  assert.strictEqual(sent.length, 2, 'mỗi nhóm đã bật gửi một tin ghim');
+  const byChat = Object.fromEntries(sent.map((row) => [row.to, row.message]));
+  assert.strictEqual(byChat['-1001'], '↑#5\n↓#0');
+  assert.strictEqual(byChat['-1002'], '↓#3\n↑#0');
+  assert.strictEqual(pins.length, 2);
+  assert.ok(pins.every((row) => row.notify === false));
 
-  pinBot.settings.pic3Settings['-1001'][0].counter = 4;
+  pinBot.settings.pic4Settings['-1002'][0].counter = 8;
   pinBot.schedulePicFwdPinUpdate('-1001');
-  pinBot.settings.pic5Settings['-1001'][0].counter = 5;
-  pinBot.schedulePicFwdPinUpdate('-1001');
+  pinBot.schedulePicFwdPinUpdate('-1002');
   await new Promise((r) => setTimeout(r, 90));
-  assert.strictEqual(pinEdits.length, 1, 'lần sau cũng gom thành một lần sửa');
-  assert.strictEqual(pinEdits[0].text, '#4\n#5');
+  assert.strictEqual(pinEdits.length, 2, 'bill Pic4 cập nhật cả hai nhóm đã bật');
+  const edited = Object.fromEntries(pinEdits.map((row) => [row.to, row.text]));
+  assert.strictEqual(edited['-1001'], '↑#5\n↓#8');
+  assert.strictEqual(edited['-1002'], '↓#3\n↑#8');
 
-  delete pinBot.settings.pic3Settings['-1001'];
-  delete pinBot.settings.pic5Settings['-1001'];
-  pinBot.schedulePicFwdPinUpdate('-1001');
+  await pinBot.handlePicFwdPinCommand(['off', '-1002'], 'c', 1);
   await new Promise((r) => setTimeout(r, 90));
-  assert.strictEqual(unpins.length, 1, 'hết rule thì bỏ ghim');
-  assert.strictEqual(pinBot.settings.picFwdPins, undefined);
+  assert.strictEqual(unpins.length, 1, '/pin off chỉ bỏ ghim đúng nhóm đó');
+  assert.strictEqual(unpins[0].to, '-1002');
+  assert.ok(pinBot.settings.picFwdPins['-1001']);
+  assert.strictEqual(pinBot.settings.picFwdPins['-1002'], undefined);
   if (prevPin === undefined) delete process.env.PIC_FWD_PIN_MS;
   else process.env.PIC_FWD_PIN_MS = prevPin;
   for (const timer of pinBot.picFwdPinTimers.values()) clearTimeout(timer);
