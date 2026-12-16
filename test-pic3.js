@@ -372,14 +372,20 @@ const { PIC_FORWARD_KINDS, T } = new Function(
   await obj.checkPicFwdMessage('pic4', billMsg(400));
   await new Promise((r) => setImmediate(r));
   assert.strictEqual(sendOpts[0].replyTo, 301, 'chỉ một QR trùng số tiền → reply');
-  assert.strictEqual(reacts().length, 1, 'thả react OK vào QR');
-  assert.strictEqual(String(reacts()[0].msgId), '301');
+  assert.strictEqual(reacts().length, 3, 'OK trên QR gốc A, QR #N ở B, và ảnh bill ở B');
+  assert.deepStrictEqual(
+    reacts().map((r) => String(r.msgId)).sort(),
+    ['301', '400', String(obj.picLinks[1].destMessageId)].sort()
+  );
+  assert.ok(obj.picLinks[1].destOkAt, 'QR khớp được đánh dấu đã OK ở B');
+  assert.strictEqual(obj.picLinks[1].billMessageId, 400);
 
   extractQueue.push(mkInfo({ amount: 150000 }));
   invokes.length = 0;
   await obj.checkPicFwdMessage('pic4', billMsg(401));
   assert.strictEqual(sendOpts[1].replyTo, undefined, 'hai QR cùng số tiền, không đủ thông tin → gửi thường');
   assert.strictEqual(reacts().length, 0, 'không reply thì không react OK');
+  assert.ok(!obj.picLinks[2].destOkAt && !obj.picLinks[3].destOkAt, 'bill không khớp thì không OK QR ở B');
 
   extractQueue.push(mkInfo({ amount: 150000, name: 'Le C' }));
   obj.picLinks[3].info.name = 'LE C';
@@ -501,6 +507,121 @@ const { PIC_FORWARD_KINDS, T } = new Function(
   assert.ok(parsed && parsed.bankCode === '970422');
   assert.ok(parsed.amount === 150000 || parsed.amount > 0);
 }
+{
+  const gap = 5 * 60 * 1000;
+  const t0 = Date.parse('2026-12-16T03:00:00Z');
+  const qr = (seq, at, extra = {}) => ({
+    id: `r_${seq}`,
+    ruleId: 'ruleA',
+    destGroupId: '-1002',
+    destMessageId: 800 + seq,
+    seq,
+    createdAt: at,
+    ...extra,
+  });
+  const batch = Utils.groupPicQrBatches(
+    [qr(1, t0), qr(2, t0 + gap), qr(3, t0 + gap + gap + 1)],
+    gap
+  );
+  assert.strictEqual(batch.length, 2, 'cách đúng 5 phút vẫn cùng lượt; hơn 5 phút thì lượt mới');
+  assert.deepStrictEqual(batch[0].map((r) => r.seq), [1, 2]);
+  assert.deepStrictEqual(batch[1].map((r) => r.seq), [3]);
+
+  const links = [
+    qr(7, t0, { billedAt: t0 + 1000 }),
+    qr(8, t0 + 60 * 1000),
+    qr(9, t0 + 2 * 60 * 1000, { destOkAt: t0 + 3000 }),
+    qr(10, t0 + 20 * 60 * 1000),
+  ];
+  const missing = Utils.missingPicQrReminders(links, { ruleId: 'ruleA', destGroupId: '-1002', now: t0 + 30 * 60 * 1000, gapMs: gap });
+  assert.deepStrictEqual(missing.map((r) => r.seq), [8], 'lượt đã trả một phần thì nhắc QR còn thiếu, kể cả số nhỏ hơn số đã trả');
+
+  const noneReturned = Utils.missingPicQrReminders(
+    [qr(1, t0), qr(2, t0 + 1000)],
+    { ruleId: 'ruleA', destGroupId: '-1002', now: t0 + 1000, gapMs: gap }
+  );
+  assert.deepStrictEqual(noneReturned, [], 'lượt chưa có QR nào được trả thì không nhắc');
+
+  links[1].remindedAt = t0 + 10 * 60 * 1000;
+  const again = Utils.missingPicQrReminders(links, { ruleId: 'ruleA', destGroupId: '-1002', now: t0 + 30 * 60 * 1000, gapMs: gap });
+  assert.deepStrictEqual(again, [], 'đã nhắc thì không nhắc lại khi QR chưa được trả');
+
+  const yesterday = t0 - 24 * 3600 * 1000;
+  const oldDay = Utils.missingPicQrReminders(
+    [qr(1, yesterday, { billedAt: yesterday + 1 }), qr(2, yesterday + 1000)],
+    { ruleId: 'ruleA', destGroupId: '-1002', now: t0, gapMs: gap }
+  );
+  assert.deepStrictEqual(oldDay, [], 'qua ngày VN thì không lấy QR ngày trước');
+}
+
+{
+  const prevRemind = process.env.PIC_QR_REMIND_MS;
+  process.env.PIC_QR_REMIND_MS = '80';
+  const reminders = [];
+  obj.client.sendMessage = async (to, o) => { reminders.push({ to, ...o }); return { id: 1 }; };
+  obj.settings = {
+    pic3Settings: { '-1001': [{ id: 'ruleA', enabled: true, destGroupId: '-1002', sourceGroupId: '-1001' }] },
+    pic4Settings: { '-1002': [{ id: 'ruleB', enabled: true, destGroupId: '-1001', sourceGroupId: '-1002' }] },
+  };
+  const now = Date.now();
+  obj.picLinks = [
+    { id: 'a', ruleId: 'ruleA', destGroupId: '-1002', destMessageId: 11, seq: 7, createdAt: now, billedAt: now },
+    { id: 'b', ruleId: 'ruleA', destGroupId: '-1002', destMessageId: 12, seq: 8, createdAt: now + 1000 },
+  ];
+  obj.picQrDestLastAt = new Map();
+  obj.picQrRemindTimers = new Map();
+  obj.notePicLinkDestActivity('-1002', Date.now());
+  await new Promise((r) => setTimeout(r, 40));
+  obj.notePicLinkDestActivity('-1002', Date.now());
+  await new Promise((r) => setTimeout(r, 50));
+  assert.strictEqual(reminders.length, 0, 'tin mới trong nhóm B tính lại đồng hồ 4 phút');
+  await new Promise((r) => setTimeout(r, 60));
+  assert.strictEqual(reminders.length, 1, 'hết hạn thì nhắc QR còn thiếu');
+  assert.strictEqual(reminders[0].replyTo, 12);
+  assert.strictEqual(reminders[0].message, '#8 vẫn chưa chuyển a');
+  assert.ok(obj.picLinks[1].remindedAt);
+  obj.notePicLinkDestActivity('-1002', Date.now());
+  await new Promise((r) => setTimeout(r, 100));
+  assert.strictEqual(reminders.length, 1, 'đã nhắc thì không nhắc lại');
+  if (prevRemind === undefined) delete process.env.PIC_QR_REMIND_MS;
+  else process.env.PIC_QR_REMIND_MS = prevRemind;
+  for (const timer of obj.picQrRemindTimers.values()) clearTimeout(timer);
+}
+
+{
+  const prevRemind = process.env.PIC_QR_REMIND_MS;
+  process.env.PIC_QR_REMIND_MS = '50';
+  const reminders = [];
+  const replies = [];
+  obj.sendReply = async (_c, _m, text) => { replies.push(text); };
+  obj.client.sendMessage = async (to, o) => { reminders.push({ to, ...o }); return { id: 1 }; };
+  obj.settings = {
+    pic3Settings: { '-1001': [{ id: 'ruleA', enabled: true, destGroupId: '-1002', sourceGroupId: '-1001' }] },
+    pic4Settings: { '-1002': [{ id: 'ruleB', enabled: true, destGroupId: '-1001', sourceGroupId: '-1002' }] },
+  };
+  const now = Date.now();
+  obj.picLinks = [
+    { id: 'a', ruleId: 'ruleA', destGroupId: '-1002', destMessageId: 11, seq: 7, createdAt: now, billedAt: now },
+    { id: 'b', ruleId: 'ruleA', destGroupId: '-1002', destMessageId: 12, seq: 8, createdAt: now + 1000 },
+  ];
+  obj.picQrDestLastAt = new Map();
+  obj.picQrRemindTimers = new Map();
+  await obj.handlePicFwdCommand('pic4', ['nhac', 'off'], 'c', 1);
+  assert.strictEqual(obj.settings.pic4RemindEnabled, false);
+  assert.ok(replies.some((t) => t.includes('tắt nhắc')));
+  obj.notePicLinkDestActivity('-1002', Date.now());
+  await new Promise((r) => setTimeout(r, 80));
+  assert.strictEqual(reminders.length, 0, 'tắt nhắc thì không gửi tin nhắc');
+  await obj.handlePicFwdCommand('pic4', ['nhac', 'on'], 'c', 1);
+  assert.strictEqual(obj.settings.pic4RemindEnabled, true);
+  await new Promise((r) => setTimeout(r, 80));
+  assert.strictEqual(reminders.length, 1, 'bật lại thì nhắc QR còn thiếu');
+  assert.strictEqual(reminders[0].message, '#8 vẫn chưa chuyển a');
+  if (prevRemind === undefined) delete process.env.PIC_QR_REMIND_MS;
+  else process.env.PIC_QR_REMIND_MS = prevRemind;
+  for (const timer of obj.picQrRemindTimers.values()) clearTimeout(timer);
+}
+
 console.log('pic3 tests OK');
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });
