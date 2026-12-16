@@ -424,6 +424,22 @@ class Utils {
     return g !== undefined && g !== null;
   }
 
+  /** Ảnh thuộc album (cùng groupedId), xếp theo id tăng dần. */
+  static albumPhotosOf(messages, groupedId) {
+    if (groupedId === undefined || groupedId === null) return [];
+    const gid = String(groupedId);
+    return (messages || [])
+      .filter(
+        (m) =>
+          m &&
+          m.id != null &&
+          m.groupedId != null &&
+          String(m.groupedId) === gid &&
+          Utils.hasPhoto(m)
+      )
+      .sort((a, b) => a.id - b.id);
+  }
+
   // Kiểm tra loại media trong group
   static getMediaGroupType(message) {
     if (!Utils.isMediaGroup(message)) return null;
