@@ -72,6 +72,7 @@ class BankTransactionUserbot {
     this.ratePending = new Map();
     this.picFwdQueues = new Map();
     this.picFwdPending = new Map(); // pic3 thiếu số tiền: chờ edit / tin kế tiếp để sửa caption ở nhóm B
+    this.pic2AlbumPending = new Map(); // album pic2: chờ đủ ảnh rồi reply một lần vào album
     /** Cache tên nhóm / user cho các lệnh list: key → { value, until } */
     this.nameCache = new Map();
     /** chat đích → thời điểm hết hạn: bỏ qua tin outgoing do pic3/pic4 vừa gửi (chống vòng A↔B) */
@@ -1958,7 +1959,7 @@ Giống /pic3 (on, add, del, list, off, seq) nhưng bot **không forward ảnh g
 \`/pic5 noidung [nhóm A] [nội dung]\` — ghi chú theo nhóm A (ưu tiên hơn toàn bot). \`off\` / trống để tắt.
 Ví dụ: /pic5 on -1001111111111 -1002222222222 123456789,@user
 
-**Lưu ý Pic2:** chỉ chạy khi user gửi **ảnh** (không tính sticker). Nhiều rule cùng khớp một user → dùng rule **đầu tiên** trong list (một reply cho một tin ảnh).
+**Lưu ý Pic2:** chỉ chạy khi user gửi **ảnh** (không tính sticker). Album nhiều ảnh: reply **một lần** vào album. Nhiều rule cùng khớp một user → dùng rule **đầu tiên** trong list (một reply cho một tin ảnh, hoặc một reply cho cả album).
 **Pic2 với id userbot (\`self\` hoặc id của chính bot):** reply nội dung X được gửi xong sẽ tự xóa sau 1 giây (dùng làm tín hiệu cho bot khác, vd bot kế toán). Rule cho user khác không bị xóa.
 **Pic2 + setforward:** \`/pic2 on [nhóm_đích] self [nội dung]\` — nhận ảnh do chính bot gửi khi /setforward copy sang nhóm đó.
 
@@ -2111,7 +2112,7 @@ Mỗi \`/pic2 on\` **thêm** rule mới trong nhóm (không ghi đè). Sau khi t
 /pic2 off -1001234567890 1
 /pic2 off all -1001234567890
 
-**Ghi chú:** Không tính sticker. Nhiều rule cùng user → rule **đầu tiên** trong list được dùng (một reply / một ảnh).
+**Ghi chú:** Không tính sticker. Album nhiều ảnh: reply một lần vào album. Nhiều rule cùng user → rule **đầu tiên** trong list được dùng.
 **Setforward:** cấu pic2 ở **nhóm đích** (group B), target = \`self\` hoặc \`me\` — bot tự reply sau khi copy ảnh sang.
       `.trim();
       
@@ -5770,6 +5771,14 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         const fetched = await this.client.getMessages(destGroupId, { ids: [msgId] });
         const message = Array.isArray(fetched) ? fetched[0] : fetched;
         if (!message) continue;
+        if (Utils.isMediaGroup(message) && Utils.hasPhoto(message)) {
+          this.schedulePic2AlbumReply(message, {
+            chatId: destId,
+            forceBot: true,
+            logMismatch: true,
+          });
+          continue;
+        }
         await this.applyPic2Reply(message, {
           chatId: destId,
           forceBot: true,
@@ -5781,10 +5790,116 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     }
   }
 
+  /** Gom ảnh album quanh một tin (album tối đa 10). */
+  async fetchPic2AlbumMessages(chatId, groupedId, aroundMessageId) {
+    const byId = new Map();
+    const take = (msgs) => {
+      for (const m of Utils.albumPhotosOf(msgs, groupedId)) byId.set(m.id, m);
+    };
+    try {
+      take(
+        await this.client.getMessages(chatId, {
+          limit: 30,
+          offsetId: aroundMessageId,
+          addOffset: -15,
+        })
+      );
+    } catch (error) {
+      Utils.log(`⚠️ Pic2 album fetch: ${error.message}`);
+    }
+    if (byId.size < 2) {
+      try {
+        take(await this.client.getMessages(chatId, { limit: 40 }));
+      } catch (error) {
+        Utils.log(`⚠️ Pic2 album recent: ${error.message}`);
+      }
+    }
+    return Array.from(byId.values()).sort((a, b) => a.id - b.id);
+  }
+
+  pic2AlbumDoneKey(chatId, groupedId) {
+    return `pic2album_${chatId}_${String(groupedId)}`;
+  }
+
+  markPic2AlbumPhotosDone(chatId, photos) {
+    for (const photo of photos || []) {
+      if (photo?.id == null) continue;
+      for (const gid of Utils.getAlternateGroupIds(chatId)) {
+        this.processedMessages.set(`pic2_${gid}_${photo.id}`, Date.now());
+      }
+    }
+  }
+
+  /** Album: chờ tin cuối rồi reply một lần vào ảnh đầu của album. */
+  schedulePic2AlbumReply(message, options = {}) {
+    const chatId = Utils.getMessageChatId(message) || String(options.chatId || '');
+    if (!chatId || !message?.id || !Utils.isMediaGroup(message)) return;
+    if (this.processedMessages.has(this.pic2AlbumDoneKey(chatId, message.groupedId))) return;
+    if (!this.pic2AlbumPending) this.pic2AlbumPending = new Map();
+    const key = `${chatId}_${String(message.groupedId)}`;
+    const prev = this.pic2AlbumPending.get(key);
+    if (prev?.timer) clearTimeout(prev.timer);
+    const entry = {
+      chatId,
+      groupedId: message.groupedId,
+      aroundId: message.id,
+      seed: message,
+      options,
+      timer: null,
+    };
+    entry.timer = setTimeout(() => {
+      this.pic2AlbumPending.delete(key);
+      this.flushPic2AlbumReply(entry).catch((error) => {
+        Utils.log(`❌ Pic2 album: ${error.message}`);
+      });
+    }, 800);
+    this.pic2AlbumPending.set(key, entry);
+  }
+
+  async flushPic2AlbumReply(entry) {
+    let photos = await this.fetchPic2AlbumMessages(entry.chatId, entry.groupedId, entry.aroundId);
+    if (photos.length < 2) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      photos = await this.fetchPic2AlbumMessages(entry.chatId, entry.groupedId, entry.aroundId);
+    }
+    if (!photos.length && entry.seed && Utils.hasPhoto(entry.seed)) {
+      photos = [entry.seed];
+    }
+    const albumKey = this.pic2AlbumDoneKey(entry.chatId, entry.groupedId);
+    if (this.processedMessages.has(albumKey)) return;
+    if (photos.some((photo) => Utils.shouldSkipPic2DueToCaption(photo))) {
+      this.processedMessages.set(albumKey, Date.now());
+      this.markPic2AlbumPhotosDone(entry.chatId, photos);
+      Utils.log(
+        `⏭️ Pic2: bỏ qua album caption "x"/"0" (chat ${entry.chatId}, album ${String(entry.groupedId)})`
+      );
+      return;
+    }
+    const target = Utils.pic2AlbumReplyTarget(photos);
+    if (!target) return;
+    Utils.log(
+      `📸 Pic2 album ${entry.chatId}/${String(entry.groupedId)}: ${photos.length} ảnh, reply một lần vào msg ${target.id}`
+    );
+    const replied = await this.applyPic2Reply(target, {
+      ...(entry.options || {}),
+      chatId: entry.chatId,
+    });
+    this.processedMessages.set(albumKey, Date.now());
+    if (replied) this.markPic2AlbumPhotosDone(entry.chatId, photos);
+  }
+
   // Kiểm tra và xử lý pic2 message (tin nhắn mới từ event)
   async checkPic2Message(message) {
     try {
       if (!this.settings.pic2Settings || Object.keys(this.settings.pic2Settings).length === 0) {
+        return;
+      }
+      const chatId = Utils.getMessageChatId(message);
+      if (!chatId || !Utils.getPic2RulesForGroup(this.settings, chatId).length) {
+        return;
+      }
+      if (Utils.isMediaGroup(message) && Utils.hasPhoto(message)) {
+        this.schedulePic2AlbumReply(message);
         return;
       }
       await this.applyPic2Reply(message);

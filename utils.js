@@ -424,6 +424,29 @@ class Utils {
     return g !== undefined && g !== null;
   }
 
+  /** Ảnh thuộc album (cùng groupedId), xếp theo id tăng dần. */
+  static albumPhotosOf(messages, groupedId) {
+    if (groupedId === undefined || groupedId === null) return [];
+    const gid = String(groupedId);
+    return (messages || [])
+      .filter(
+        (m) =>
+          m &&
+          m.id != null &&
+          m.groupedId != null &&
+          String(m.groupedId) === gid &&
+          Utils.hasPhoto(m)
+      )
+      .sort((a, b) => a.id - b.id);
+  }
+
+  /** Một album chỉ reply một lần, gắn vào ảnh đầu (id nhỏ nhất). */
+  static pic2AlbumReplyTarget(photos) {
+    const list = (photos || []).filter((m) => m && m.id != null);
+    if (!list.length) return null;
+    return list.slice().sort((a, b) => a.id - b.id)[0];
+  }
+
   // Kiểm tra loại media trong group
   static getMediaGroupType(message) {
     if (!Utils.isMediaGroup(message)) return null;
