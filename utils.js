@@ -1206,6 +1206,42 @@ class Utils {
     return Number(rule.counter) || 0;
   }
 
+  /** Mili giây còn lại tới 0h giờ Việt Nam. */
+  static msUntilNextVnMidnight(now = Date.now()) {
+    const vn = Number(now) + 7 * 3600 * 1000;
+    const day = 24 * 3600 * 1000;
+    const next = (Math.floor(vn / day) + 1) * day;
+    return Math.max(0, next - vn);
+  }
+
+  /** Rule Pic3 rồi Pic5 đang bật của nhóm A, mỗi rule một dòng tin ghim. */
+  static listPicFwdPinRules(settings, sourceGroupId) {
+    const out = [];
+    for (const key of ['pic3Settings', 'pic5Settings']) {
+      for (const rule of Utils.getPicFwdRulesForGroup(settings, key, sourceGroupId)) {
+        if (rule && rule.enabled !== false) out.push(rule);
+      }
+    }
+    return out;
+  }
+
+  /** Nội dung tin ghim nhóm A: mỗi rule một dòng 已经发#N. Rỗng nếu không còn rule. */
+  static buildPicFwdPinText(settings, sourceGroupId, now = Date.now()) {
+    return Utils.listPicFwdPinRules(settings, sourceGroupId)
+      .map((rule) => `已经发#${Utils.picFwdCounterToday(rule, now)}`)
+      .join('\n');
+  }
+
+  /** Bản ghi tin ghim đã lưu cho nhóm A, khớp cả id dạng -100…. */
+  static getPicFwdPinRecord(settings, sourceGroupId) {
+    const pins = settings && settings.picFwdPins;
+    if (!pins || sourceGroupId == null) return null;
+    for (const gid of Utils.getAlternateGroupIds(sourceGroupId)) {
+      if (pins[gid] && pins[gid].messageId) return { key: gid, record: pins[gid] };
+    }
+    return null;
+  }
+
   /** Qua ngày mới (giờ VN): bỏ nhật ký tin đã gửi và danh sách số trống của ngày cũ. */
   static rollPicFwdDay(rule, now = Date.now()) {
     if (!rule) return;
