@@ -5976,7 +5976,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
             : []),
           'Caption gửi sang B = caption gốc + caption riêng + số thứ tự (#N, reset về 1 lúc 0h giờ VN mỗi ngày). Gửi xong thả ❤ vào tin ở nhóm A.',
           ...(c === 'pic3' || c === 'pic5'
-            ? ['Tin ghim số ảnh chỉ hiện khi /pin on đúng id nhóm. Mũi tên lên là ảnh gửi đi, mũi tên xuống là ảnh nhận về.']
+            ? ['Tin ghim số ảnh chỉ hiện khi /pin on đúng id nhóm. Gửi tin ghim lúc ảnh đầu tiên trong ngày, và gửi tin mới rồi ghim lại lúc 0h giờ VN.']
             : []),
           ...(c === 'pic5'
             ? ['Pic5: thêm dòng ghi chú noidung vào caption (cùng nội dung addInfo trên VietQR).']
@@ -6719,8 +6719,8 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     Utils.commitPicFwdSeq(rule, seq);
     Utils.saveSettings(this.settings);
     Utils.log(`${kind.emoji} ${kind.label} #${seq}: ${chatId}/${message.id} → ${rule.destGroupId}`);
-    this.schedulePicFwdPinUpdate(chatId);
-    this.schedulePicFwdPinUpdate(rule.destGroupId);
+    this.notePicFwdPinSend(chatId);
+    this.notePicFwdPinSend(rule.destGroupId);
     if (!linkedOk) await this.reactHeart(chatId, message.id);
 
     const sentId = Array.isArray(sentMessage) ? sentMessage[0]?.id : sentMessage?.id;
@@ -6811,8 +6811,8 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
           Utils.commitPicFwdSeq(rule, seq);
           Utils.saveSettings(this.settings);
           Utils.log(`${kind.emoji} ${kind.label} #${seq} (text→VietQR): ${chatId}/${message.id} → ${rule.destGroupId}`);
-          this.schedulePicFwdPinUpdate(chatId);
-          this.schedulePicFwdPinUpdate(rule.destGroupId);
+          this.notePicFwdPinSend(chatId);
+          this.notePicFwdPinSend(rule.destGroupId);
           await this.reactHeart(chatId, message.id);
 
           const sentId = Array.isArray(sentMessage) ? sentMessage[0]?.id : sentMessage?.id;
@@ -6866,8 +6866,8 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     Utils.commitPicFwdSeq(rule, seq);
     Utils.saveSettings(this.settings);
     Utils.log(`${kind.emoji} ${kind.label} #${seq} (text): ${chatId}/${message.id} → ${rule.destGroupId}`);
-    this.schedulePicFwdPinUpdate(chatId);
-    this.schedulePicFwdPinUpdate(rule.destGroupId);
+    this.notePicFwdPinSend(chatId);
+    this.notePicFwdPinSend(rule.destGroupId);
     await this.reactHeart(chatId, message.id);
 
     const sentTextId = Array.isArray(sentText) ? sentText[0]?.id : sentText?.id;
@@ -7430,7 +7430,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         this.settings.picFwdPinGroups.splice(idx, 1);
         changed.push(key);
       }
-      this.schedulePicFwdPinUpdate(key);
+      if (action === 'off') this.schedulePicFwdPinUpdate(key);
     }
     if (!this.settings.picFwdPinGroups.length) delete this.settings.picFwdPinGroups;
     Utils.saveSettings(this.settings);
@@ -7438,10 +7438,19 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       chatId,
       messageId,
       action === 'on'
-        ? `✅ Đã bật ghim: ${parsed.ids.map((id) => this.picFwdPinTimerKey(id)).join(', ')}`
+        ? `✅ Đã bật ghim: ${parsed.ids.map((id) => this.picFwdPinTimerKey(id)).join(', ')}\nTin ghim sẽ gửi khi có ảnh đầu tiên trong ngày.`
         : `✅ Đã tắt ghim: ${parsed.ids.map((id) => this.picFwdPinTimerKey(id)).join(', ')}`
     );
     Utils.log(`📌 /pin ${action}: ${changed.join(', ') || '(không đổi)'}`);
+  }
+
+  /** Ảnh đầu tiên trong ngày của nhóm đã /pin on thì mới được gửi tin ghim. */
+  notePicFwdPinSend(sourceGroupId) {
+    if (sourceGroupId == null || sourceGroupId === '') return;
+    if (!Utils.isPicFwdPinGroupEnabled(this.settings, sourceGroupId)) return;
+    if (!this.picFwdPinSentDay) this.picFwdPinSentDay = new Map();
+    this.picFwdPinSentDay.set(this.picFwdPinTimerKey(sourceGroupId), Utils.vnDateKey());
+    this.schedulePicFwdPinUpdate(sourceGroupId);
   }
 
   /** Gom cập nhật tin ghim: trong 5 giây chỉ sửa một lần với số mới nhất. */
@@ -7478,24 +7487,13 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       Utils.log(`📌 Đã bỏ ghim đếm ảnh nhóm ${sourceGroupId}`);
       return;
     }
+    const today = Utils.vnDateKey();
     const text = Utils.buildPicFwdPinText(this.settings, sourceGroupId);
-    if (!text) {
-      if (!found) return;
-      try {
-        await this.client.unpinMessage(sourceGroupId, found.record.messageId, { notify: false });
-      } catch (error) {
-        Utils.log(`⚠️ Không bỏ ghim được ${sourceGroupId}/${found.record.messageId}: ${error.message}`);
-      }
-      delete this.settings.picFwdPins[found.key];
-      if (!Object.keys(this.settings.picFwdPins).length) delete this.settings.picFwdPins;
-      Utils.saveSettings(this.settings);
-      Utils.log(`📌 Đã bỏ ghim đếm ảnh nhóm ${sourceGroupId}`);
-      return;
-    }
+    const sameDay = Boolean(found && (!found.record.date || found.record.date === today));
 
-    if (found && found.record.text === text) return;
+    if (sameDay && found.record.text === text) return;
 
-    if (found) {
+    if (sameDay) {
       try {
         await this.client.editMessage(sourceGroupId, {
           message: found.record.messageId,
@@ -7515,6 +7513,11 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       }
     }
 
+    const timerKey = this.picFwdPinTimerKey(sourceGroupId);
+    const newDay = Boolean(this.picFwdPinNewDay && this.picFwdPinNewDay.has(timerKey));
+    const sentToday = Boolean(this.picFwdPinSentDay && this.picFwdPinSentDay.get(timerKey) === today);
+    if (!found && !newDay && !sentToday) return;
+
     let sent = null;
     try {
       sent = await this.client.sendMessage(sourceGroupId, { message: text });
@@ -7524,13 +7527,22 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     }
     const messageId = Array.isArray(sent) ? sent[0]?.id : sent?.id;
     if (!messageId) return;
+    if (found && found.record.messageId && found.record.messageId !== messageId) {
+      try {
+        await this.client.unpinMessage(sourceGroupId, found.record.messageId, { notify: false });
+      } catch (error) {
+        Utils.log(`⚠️ Không bỏ ghim tin cũ ${sourceGroupId}/${found.record.messageId}: ${error.message}`);
+      }
+    }
     try {
       await this.client.pinMessage(sourceGroupId, messageId, { notify: false });
     } catch (error) {
       Utils.log(`⚠️ Không ghim được tin đếm ảnh ${sourceGroupId}/${messageId}: ${error.message}`);
     }
     if (!this.settings.picFwdPins) this.settings.picFwdPins = {};
-    this.settings.picFwdPins[String(sourceGroupId)] = { messageId, text };
+    if (found && found.key !== String(sourceGroupId)) delete this.settings.picFwdPins[found.key];
+    this.settings.picFwdPins[String(sourceGroupId)] = { messageId, text, date: today };
+    if (this.picFwdPinNewDay) this.picFwdPinNewDay.delete(this.picFwdPinTimerKey(sourceGroupId));
     Utils.saveSettings(this.settings);
     Utils.log(`📌 Tin ghim đếm ảnh ${sourceGroupId}/${messageId}`);
   }
@@ -7540,18 +7552,37 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     const wait = Utils.msUntilNextVnMidnight(now) + 1000;
     this.picFwdPinMidnightTimer = setTimeout(() => {
       this.picFwdPinMidnightTimer = null;
+      if (!this.picFwdPinNewDay) this.picFwdPinNewDay = new Set();
       const groups = new Set(this.settings.picFwdPinGroups || []);
       for (const gid of Object.keys(this.settings.picFwdPins || {})) groups.add(gid);
-      for (const gid of groups) this.schedulePicFwdPinUpdate(gid);
+      for (const gid of groups) {
+        if (Utils.isPicFwdPinGroupEnabled(this.settings, gid)) {
+          this.picFwdPinNewDay.add(this.picFwdPinTimerKey(gid));
+        }
+        this.schedulePicFwdPinUpdate(gid);
+      }
       this.armPicFwdPinMidnight();
     }, wait);
     if (typeof this.picFwdPinMidnightTimer.unref === 'function') this.picFwdPinMidnightTimer.unref();
   }
 
   refreshPicFwdPinsOnStart() {
+    const today = Utils.vnDateKey();
+    if (!this.picFwdPinNewDay) this.picFwdPinNewDay = new Set();
     const groups = new Set(this.settings.picFwdPinGroups || []);
     for (const gid of Object.keys(this.settings.picFwdPins || {})) groups.add(gid);
-    for (const gid of groups) this.schedulePicFwdPinUpdate(gid);
+    for (const gid of groups) {
+      const found = Utils.getPicFwdPinRecord(this.settings, gid);
+      if (
+        Utils.isPicFwdPinGroupEnabled(this.settings, gid) &&
+        found &&
+        found.record.date &&
+        found.record.date !== today
+      ) {
+        this.picFwdPinNewDay.add(this.picFwdPinTimerKey(gid));
+      }
+      this.schedulePicFwdPinUpdate(gid);
+    }
     this.armPicFwdPinMidnight();
   }
 
