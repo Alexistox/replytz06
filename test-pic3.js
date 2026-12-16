@@ -588,6 +588,40 @@ const { PIC_FORWARD_KINDS, T } = new Function(
   for (const timer of obj.picQrRemindTimers.values()) clearTimeout(timer);
 }
 
+{
+  const prevRemind = process.env.PIC_QR_REMIND_MS;
+  process.env.PIC_QR_REMIND_MS = '50';
+  const reminders = [];
+  const replies = [];
+  obj.sendReply = async (_c, _m, text) => { replies.push(text); };
+  obj.client.sendMessage = async (to, o) => { reminders.push({ to, ...o }); return { id: 1 }; };
+  obj.settings = {
+    pic3Settings: { '-1001': [{ id: 'ruleA', enabled: true, destGroupId: '-1002', sourceGroupId: '-1001' }] },
+    pic4Settings: { '-1002': [{ id: 'ruleB', enabled: true, destGroupId: '-1001', sourceGroupId: '-1002' }] },
+  };
+  const now = Date.now();
+  obj.picLinks = [
+    { id: 'a', ruleId: 'ruleA', destGroupId: '-1002', destMessageId: 11, seq: 7, createdAt: now, billedAt: now },
+    { id: 'b', ruleId: 'ruleA', destGroupId: '-1002', destMessageId: 12, seq: 8, createdAt: now + 1000 },
+  ];
+  obj.picQrDestLastAt = new Map();
+  obj.picQrRemindTimers = new Map();
+  await obj.handlePicFwdCommand('pic4', ['nhac', 'off'], 'c', 1);
+  assert.strictEqual(obj.settings.pic4RemindEnabled, false);
+  assert.ok(replies.some((t) => t.includes('tắt nhắc')));
+  obj.notePicLinkDestActivity('-1002', Date.now());
+  await new Promise((r) => setTimeout(r, 80));
+  assert.strictEqual(reminders.length, 0, 'tắt nhắc thì không gửi tin nhắc');
+  await obj.handlePicFwdCommand('pic4', ['nhac', 'on'], 'c', 1);
+  assert.strictEqual(obj.settings.pic4RemindEnabled, true);
+  await new Promise((r) => setTimeout(r, 80));
+  assert.strictEqual(reminders.length, 1, 'bật lại thì nhắc QR còn thiếu');
+  assert.strictEqual(reminders[0].message, '#8 vẫn chưa chuyển a');
+  if (prevRemind === undefined) delete process.env.PIC_QR_REMIND_MS;
+  else process.env.PIC_QR_REMIND_MS = prevRemind;
+  for (const timer of obj.picQrRemindTimers.values()) clearTimeout(timer);
+}
+
 console.log('pic3 tests OK');
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

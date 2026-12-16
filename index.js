@@ -1950,7 +1950,7 @@ Ví dụ: /pic3 on -1001111111111 -1002222222222 123456789,@user Ghi chú thêm
 
 **Commands - Pic4 (bill chuyển khoản VND nhóm A → nhóm B, 👑 admin):**
 Giống hệt /pic3 (on, add, del, list, off, seq) nhưng AI xác nhận ảnh là bill chuyển khoản VND mới gửi sang B. Số thứ tự #N tính riêng.
-**Liên kết Pic3/Pic5 ↔ Pic4:** nếu pic4 có nhóm ngược với một pic3 hoặc pic5 (A→B, pic4 B→A), khi bill từ B gửi về A bot khớp QR chưa có bill rồi **reply vào QR gốc ở nhóm A**, đồng thời thả OK lên tin QR #N và ảnh bill ở nhóm B. QR gửi sang B cách nhau không quá 5 phút là một lượt. Nếu lượt đã có QR được trả mà vẫn thiếu QR, sau 4 phút kể từ tin mới nhất ở nhóm B bot reply #N vẫn chưa chuyển a vào từng QR còn thiếu. Dữ liệu QR lưu 72 giờ trong file pic-links.json.
+**Liên kết Pic3/Pic5 ↔ Pic4:** nếu pic4 có nhóm ngược với một pic3 hoặc pic5 (A→B, pic4 B→A), khi bill từ B gửi về A bot khớp QR chưa có bill rồi **reply vào QR gốc ở nhóm A**, đồng thời thả OK lên tin QR #N và ảnh bill ở nhóm B. QR gửi sang B cách nhau không quá 5 phút là một lượt. Nếu lượt đã có QR được trả mà vẫn thiếu QR, sau 4 phút kể từ tin mới nhất ở nhóm B bot reply #N vẫn chưa chuyển a vào từng QR còn thiếu. Bật tắt phần nhắc: /pic4 nhac on | /pic4 nhac off (mặc định bật). Dữ liệu QR lưu 72 giờ trong file pic-links.json.
 Ví dụ: /pic4 on -1001111111111 -1002222222222 123456789,@user Ghi chú thêm
 
 **Commands - Pic5 (tạo VietQR có số tiền, nhóm A → nhóm B, 👑 admin):**
@@ -5937,6 +5937,12 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
           `/${c} add [nhóm A] [ruleId|số] [id1,id2,@user] — thêm id vào rule (giữ số thứ tự trong ngày)`,
           `/${c} del [nhóm A] [ruleId|số] [id1,id2,@user] — bớt id khỏi rule`,
           `/${c} seq [nhóm A] [ruleId|số] [N] — đặt số #N tiếp theo (tin sau đó N+1, N+2)`,
+          ...(c === 'pic4'
+            ? [
+                `/${c} nhac — xem phần nhắc QR thiếu đang bật hay tắt`,
+                `/${c} nhac on | /${c} nhac off — bật hoặc tắt nhắc QR thiếu (toàn bot, mặc định bật)`,
+              ]
+            : []),
           ...(c === 'pic3' || c === 'pic5'
             ? [
                 c === 'pic3'
@@ -5975,6 +5981,9 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     if (action === 'seq') {
       return this.handlePicFwdSeqCommand(kindKey, rest, chatId, messageId);
     }
+    if (kindKey === 'pic4' && (action === 'nhac' || action === 'nhắc' || action === 'remind')) {
+      return this.handlePic4RemindCommand(rest, chatId, messageId);
+    }
     if ((kindKey === 'pic3' && action === 'to5') || (kindKey === 'pic5' && action === 'to3')) {
       return this.handlePicFwdConvertCommand(kindKey, action, rest, chatId, messageId);
     }
@@ -5986,7 +5995,8 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       messageId,
       `❗ Gõ /${c} để xem hướng dẫn, hoặc: /${c} on | off | list | add | del | seq` +
         (c === 'pic3' || c === 'pic5' ? ` | to${c === 'pic3' ? '5' : '3'}` : '') +
-        (c === 'pic5' ? ' | noidung' : '')
+        (c === 'pic5' ? ' | noidung' : '') +
+        (c === 'pic4' ? ' | nhac on | nhac off' : '')
     );
   }
 
@@ -7203,7 +7213,46 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     return null;
   }
 
+  isPic4RemindEnabled() {
+    return this.settings.pic4RemindEnabled !== false;
+  }
+
+  clearPicQrRemindTimers() {
+    if (!this.picQrRemindTimers) return;
+    for (const timer of this.picQrRemindTimers.values()) clearTimeout(timer);
+    this.picQrRemindTimers.clear();
+  }
+
+  async handlePic4RemindCommand(args, chatId, messageId) {
+    const raw = String((args && args[0]) || '').trim().toLowerCase();
+    if (!raw) {
+      const on = this.isPic4RemindEnabled();
+      await this.sendReply(
+        chatId,
+        messageId,
+        on
+          ? '🔔 Nhắc QR thiếu của Pic4 đang BẬT. Tắt: /pic4 nhac off'
+          : '🔕 Nhắc QR thiếu của Pic4 đang TẮT. Bật: /pic4 nhac on'
+      );
+      return;
+    }
+    if (raw === 'on' || raw === 'off') {
+      this.settings.pic4RemindEnabled = raw === 'on';
+      Utils.saveSettings(this.settings);
+      if (raw === 'off') this.clearPicQrRemindTimers();
+      else this.armPicQrReminders();
+      await this.sendReply(
+        chatId,
+        messageId,
+        raw === 'on' ? '✅ Đã bật nhắc QR thiếu của Pic4.' : '✅ Đã tắt nhắc QR thiếu của Pic4.'
+      );
+      return;
+    }
+    await this.sendReply(chatId, messageId, '❗ Dùng: /pic4 nhac | /pic4 nhac on | /pic4 nhac off');
+  }
+
   notePicLinkDestActivity(chatId, now = Date.now()) {
+    if (!this.isPic4RemindEnabled()) return;
     const dest = this.linkedPicDestGroup(chatId);
     if (!dest) return;
     if (!this.picQrDestLastAt) this.picQrDestLastAt = new Map();
@@ -7212,6 +7261,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
   }
 
   schedulePicQrRemind(destGroupId) {
+    if (!this.isPic4RemindEnabled()) return;
     if (!this.picQrRemindTimers) this.picQrRemindTimers = new Map();
     const prev = this.picQrRemindTimers.get(destGroupId);
     if (prev) clearTimeout(prev);
@@ -7249,6 +7299,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
   }
 
   async flushPicQrReminders(destGroupId, now = Date.now()) {
+    if (!this.isPic4RemindEnabled()) return [];
     const last = (this.picQrDestLastAt && this.picQrDestLastAt.get(destGroupId)) || 0;
     const remain = Utils.picQrRemindDelayMs() - (now - last);
     if (last && remain > 25) {
@@ -7276,6 +7327,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
   }
 
   armPicQrReminders(now = Date.now()) {
+    if (!this.isPic4RemindEnabled()) return;
     const dests = new Set();
     for (const settingsKey of ['pic3Settings', 'pic5Settings']) {
       const bySource = this.settings[settingsKey] || {};
