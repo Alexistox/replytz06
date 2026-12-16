@@ -562,6 +562,7 @@ class BankTransactionUserbot {
     const chatId = message.chatId;
     const messageId = message.id;
     const currentTime = Date.now();
+    this.notePicLinkDestActivity(Utils.getMessageChatId(message) || chatId, currentTime);
 
     // Tạo unique key để track message
     const messageKey = `${chatId}_${messageId}`;
@@ -1949,7 +1950,7 @@ Ví dụ: /pic3 on -1001111111111 -1002222222222 123456789,@user Ghi chú thêm
 
 **Commands - Pic4 (bill chuyển khoản VND nhóm A → nhóm B, 👑 admin):**
 Giống hệt /pic3 (on, add, del, list, off, seq) nhưng AI xác nhận ảnh là bill chuyển khoản VND mới gửi sang B. Số thứ tự #N tính riêng.
-**Liên kết Pic3/Pic5 ↔ Pic4:** nếu pic4 có nhóm ngược với một pic3 hoặc pic5 (A→B, pic4 B→A), khi bill từ B gửi về A bot khớp QR chưa có bill rồi **reply vào QR gốc ở nhóm A**. Dữ liệu QR lưu 72 giờ trong file pic-links.json.
+**Liên kết Pic3/Pic5 ↔ Pic4:** nếu pic4 có nhóm ngược với một pic3 hoặc pic5 (A→B, pic4 B→A), khi bill từ B gửi về A bot khớp QR chưa có bill rồi **reply vào QR gốc ở nhóm A**, đồng thời thả OK lên tin QR #N và ảnh bill ở nhóm B. QR gửi sang B cách nhau không quá 5 phút là một lượt. Nếu lượt đã có QR được trả mà vẫn thiếu QR, sau 6 phút kể từ tin mới nhất ở nhóm B bot reply nhắc từng QR còn thiếu. Dữ liệu QR lưu 72 giờ trong file pic-links.json.
 Ví dụ: /pic4 on -1001111111111 -1002222222222 123456789,@user Ghi chú thêm
 
 **Commands - Pic5 (tạo VietQR có số tiền, nhóm A → nhóm B, 👑 admin):**
@@ -6666,26 +6667,36 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       Utils.log(`❌ ${kind.label} không gửi được sang ${rule.destGroupId}: ${error.message}`);
       return;
     }
+    let linkedOk = false;
     if (linked) {
       linked.billedAt = Date.now();
       linked.billId = Array.isArray(sentMessage) ? sentMessage[0]?.id : sentMessage?.id;
+      linked.billChatId = String(chatId);
+      linked.billMessageId = message.id;
       Utils.savePicLinks(this.picLinks);
       Utils.log(`🔗 ${kind.label} #${seq}: bill reply QR ${linked.sourceGroupId}/${linked.sourceMessageId} (#${linked.seq})`);
       const emoji = this.picLinkReaction();
       if (emoji) {
+        linkedOk = true;
         this.reactHeart(Number(linked.sourceGroupId), linked.sourceMessageId, emoji).catch(() => {});
+        await this.reactHeart(Number(linked.destGroupId), linked.destMessageId, emoji);
+        linked.destOkAt = Date.now();
+        Utils.savePicLinks(this.picLinks);
+        await this.reactHeart(chatId, message.id, emoji);
       }
+      this.notePicLinkDestActivity(chatId);
     }
 
     Utils.commitPicFwdSeq(rule, seq);
     Utils.saveSettings(this.settings);
     Utils.log(`${kind.emoji} ${kind.label} #${seq}: ${chatId}/${message.id} → ${rule.destGroupId}`);
-    await this.reactHeart(chatId, message.id);
+    if (!linkedOk) await this.reactHeart(chatId, message.id);
 
     const sentId = Array.isArray(sentMessage) ? sentMessage[0]?.id : sentMessage?.id;
     if (sentId) {
       Utils.recordPicFwdSent(rule, { seq, destMessageId: sentId, sourceGroupId: chatId, sourceMessageId: message.id });
       Utils.saveSettings(this.settings);
+      if (kind.recordLink) this.notePicLinkDestActivity(rule.destGroupId);
     }
     if (sentId && kind.recordLink) {
       this.recordPicLink(rule, chatId, message, sentId, seq, {
@@ -6775,6 +6786,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
           if (sentId) {
             Utils.recordPicFwdSent(rule, { seq, destMessageId: sentId, sourceGroupId: chatId, sourceMessageId: message.id });
             Utils.saveSettings(this.settings);
+            if (kind.recordLink) this.notePicLinkDestActivity(rule.destGroupId);
           }
           if (sentId && kind.recordLink) {
             this.recordPicLink(rule, chatId, message, sentId, seq, {
@@ -6827,6 +6839,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     if (sentTextId) {
       Utils.recordPicFwdSent(rule, { seq, destMessageId: sentTextId, sourceGroupId: chatId, sourceMessageId: message.id });
       Utils.saveSettings(this.settings);
+      if (kind.recordLink) this.notePicLinkDestActivity(rule.destGroupId);
     }
     if (sentTextId && kind.recordLink) {
       this.recordPicLink(rule, chatId, message, sentTextId, seq, { text }).catch((error) =>
@@ -7157,6 +7170,130 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
 
   picLinkReaction() {
     return process.env.PIC_LINK_REACTION === undefined ? '👌' : process.env.PIC_LINK_REACTION.trim();
+  }
+
+  pic4LinksBack(destGroupId, sourceGroupId) {
+    const destAlts = new Set(Utils.getAlternateGroupIds(destGroupId).map(String));
+    const srcAlts = new Set(Utils.getAlternateGroupIds(sourceGroupId).map(String));
+    const bySource = this.settings.pic4Settings || {};
+    for (const [pic4Source, rules] of Object.entries(bySource)) {
+      const sourceHit = Utils.getAlternateGroupIds(pic4Source).some((id) => destAlts.has(String(id)));
+      if (!sourceHit) continue;
+      for (const rule of Array.isArray(rules) ? rules : []) {
+        if (!rule || rule.enabled === false) continue;
+        if (Utils.getAlternateGroupIds(rule.destGroupId).some((id) => srcAlts.has(String(id)))) return true;
+      }
+    }
+    return false;
+  }
+
+  linkedPicDestGroup(chatId) {
+    if (chatId == null || chatId === '') return null;
+    const alts = new Set(Utils.getAlternateGroupIds(chatId).map(String));
+    for (const settingsKey of ['pic3Settings', 'pic5Settings']) {
+      const bySource = this.settings[settingsKey] || {};
+      for (const [sourceId, rules] of Object.entries(bySource)) {
+        for (const rule of Array.isArray(rules) ? rules : []) {
+          if (!rule || rule.enabled === false || !rule.destGroupId) continue;
+          const destHit = Utils.getAlternateGroupIds(rule.destGroupId).some((id) => alts.has(String(id)));
+          if (destHit && this.pic4LinksBack(rule.destGroupId, sourceId)) return String(rule.destGroupId);
+        }
+      }
+    }
+    return null;
+  }
+
+  notePicLinkDestActivity(chatId, now = Date.now()) {
+    const dest = this.linkedPicDestGroup(chatId);
+    if (!dest) return;
+    if (!this.picQrDestLastAt) this.picQrDestLastAt = new Map();
+    this.picQrDestLastAt.set(dest, now);
+    this.schedulePicQrRemind(dest);
+  }
+
+  schedulePicQrRemind(destGroupId) {
+    if (!this.picQrRemindTimers) this.picQrRemindTimers = new Map();
+    const prev = this.picQrRemindTimers.get(destGroupId);
+    if (prev) clearTimeout(prev);
+    const delay = Utils.picQrRemindDelayMs();
+    const timer = setTimeout(() => {
+      this.picQrRemindTimers.delete(destGroupId);
+      this.flushPicQrReminders(destGroupId).catch((error) =>
+        Utils.log(`⚠️ Nhắc QR thiếu lỗi ${destGroupId}: ${error.message}`)
+      );
+    }, delay);
+    if (timer.unref) timer.unref();
+    this.picQrRemindTimers.set(destGroupId, timer);
+  }
+
+  collectMissingPicQrReminders(destGroupId, now = Date.now()) {
+    const out = [];
+    const seen = new Set();
+    for (const settingsKey of ['pic3Settings', 'pic5Settings']) {
+      const bySource = this.settings[settingsKey] || {};
+      for (const [sourceId, rules] of Object.entries(bySource)) {
+        for (const rule of Array.isArray(rules) ? rules : []) {
+          if (!rule || rule.enabled === false || !rule.destGroupId) continue;
+          if (!Utils.getAlternateGroupIds(rule.destGroupId).includes(String(destGroupId)) &&
+              !Utils.getAlternateGroupIds(destGroupId).includes(String(rule.destGroupId))) continue;
+          if (!this.pic4LinksBack(rule.destGroupId, sourceId)) continue;
+          for (const rec of Utils.missingPicQrReminders(this.picLinks, { ruleId: rule.id, destGroupId: rule.destGroupId, now })) {
+            if (seen.has(rec.id)) continue;
+            seen.add(rec.id);
+            out.push(rec);
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  async flushPicQrReminders(destGroupId, now = Date.now()) {
+    const last = (this.picQrDestLastAt && this.picQrDestLastAt.get(destGroupId)) || 0;
+    const remain = Utils.picQrRemindDelayMs() - (now - last);
+    if (last && remain > 25) {
+      this.schedulePicQrRemind(destGroupId);
+      return [];
+    }
+    const missing = this.collectMissingPicQrReminders(destGroupId, now);
+    const sent = [];
+    for (const rec of missing) {
+      try {
+        this.markPicFwdOutbound(rec.destGroupId);
+        await this.client.sendMessage(rec.destGroupId, {
+          message: `Thiếu OK bill #${rec.seq}`,
+          replyTo: rec.destMessageId,
+        });
+        rec.remindedAt = Date.now();
+        sent.push(rec);
+        Utils.log(`🔔 Nhắc QR thiếu #${rec.seq} tại ${rec.destGroupId}/${rec.destMessageId}`);
+      } catch (error) {
+        Utils.log(`⚠️ Không nhắc được QR #${rec.seq} ở ${rec.destGroupId}: ${error.message}`);
+      }
+    }
+    if (sent.length) Utils.savePicLinks(this.picLinks);
+    return sent;
+  }
+
+  armPicQrReminders(now = Date.now()) {
+    const dests = new Set();
+    for (const settingsKey of ['pic3Settings', 'pic5Settings']) {
+      const bySource = this.settings[settingsKey] || {};
+      for (const [sourceId, rules] of Object.entries(bySource)) {
+        for (const rule of Array.isArray(rules) ? rules : []) {
+          if (!rule || rule.enabled === false || !rule.destGroupId) continue;
+          if (!this.pic4LinksBack(rule.destGroupId, sourceId)) continue;
+          if (Utils.missingPicQrReminders(this.picLinks, { ruleId: rule.id, destGroupId: rule.destGroupId, now }).length) {
+            dests.add(String(rule.destGroupId));
+          }
+        }
+      }
+    }
+    for (const dest of dests) {
+      if (!this.picQrDestLastAt) this.picQrDestLastAt = new Map();
+      this.picQrDestLastAt.set(dest, now);
+      this.schedulePicQrRemind(dest);
+    }
   }
 
   rateChatId(message) {
@@ -8350,6 +8487,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
 
       this.controlServer = createControlServer(this);
       await this.controlServer.start();
+      this.armPicQrReminders();
 
       // Keep alive
       while (this.isRunning) {
