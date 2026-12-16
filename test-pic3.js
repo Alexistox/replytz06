@@ -578,7 +578,7 @@ const { PIC_FORWARD_KINDS, T } = new Function(
   await new Promise((r) => setTimeout(r, 60));
   assert.strictEqual(reminders.length, 1, 'hết hạn thì nhắc QR còn thiếu');
   assert.strictEqual(reminders[0].replyTo, 12);
-  assert.strictEqual(reminders[0].message, 'Thiếu OK bill #8');
+  assert.strictEqual(reminders[0].message, '#8 vẫn chưa chuyển a');
   assert.ok(obj.picLinks[1].remindedAt);
   obj.notePicLinkDestActivity('-1002', Date.now());
   await new Promise((r) => setTimeout(r, 100));
