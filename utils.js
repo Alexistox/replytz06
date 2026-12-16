@@ -440,6 +440,13 @@ class Utils {
       .sort((a, b) => a.id - b.id);
   }
 
+  /** Một album chỉ reply một lần, gắn vào ảnh đầu (id nhỏ nhất). */
+  static pic2AlbumReplyTarget(photos) {
+    const list = (photos || []).filter((m) => m && m.id != null);
+    if (!list.length) return null;
+    return list.slice().sort((a, b) => a.id - b.id)[0];
+  }
+
   // Kiểm tra loại media trong group
   static getMediaGroupType(message) {
     if (!Utils.isMediaGroup(message)) return null;

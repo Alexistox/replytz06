@@ -26,5 +26,7 @@ assert.deepStrictEqual(Utils.albumPhotosOf(album, null), []);
 assert.deepStrictEqual(Utils.albumPhotosOf(album, 'missing'), []);
 assert.strictEqual(Utils.isMediaGroup(photo(1, 'g1')), true);
 assert.strictEqual(Utils.isMediaGroup({ id: 1, groupedId: null }), false);
+assert.strictEqual(Utils.pic2AlbumReplyTarget(picked).id, 10, 'album reply vào ảnh đầu');
+assert.strictEqual(Utils.pic2AlbumReplyTarget([]), null);
 
 console.log('test-pic2-album: ok');
