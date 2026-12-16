@@ -723,6 +723,20 @@ const { PIC_FORWARD_KINDS, T } = new Function(
   assert.strictEqual(pinBot.settings.picFwdPins['-1001'].date, Utils.vnDateKey());
   assert.notStrictEqual(pinBot.settings.picFwdPins['-1001'].messageId, 501);
 
+  delete pinBot.settings.picFwdPins['-1002'].date;
+  pinBot.rollPicFwdPinsToNewDay();
+  await new Promise((r) => setTimeout(r, 90));
+  assert.strictEqual(sent.length, 4, '0h gửi tin ghim mới cho nhóm tin cũ chưa có ngày');
+  assert.strictEqual(sent[3].to, '-1002');
+  assert.strictEqual(sent[3].message, '↓#0\n↑#0');
+  assert.ok(unpins.some((row) => row.to === '-1002' && row.id === 502), '0h bỏ ghim tin hôm trước');
+
+  pinBot.settings.picFwdPinGroups.push('-1009');
+  const beforeIdle = sent.length;
+  pinBot.rollPicFwdPinsToNewDay();
+  await new Promise((r) => setTimeout(r, 90));
+  assert.strictEqual(sent.length, beforeIdle, 'nhóm chưa có ảnh thì 0h chưa gửi tin ghim');
+
   await pinBot.handlePicFwdPinCommand(['off', '-1002'], 'c', 1);
   await new Promise((r) => setTimeout(r, 90));
   assert.ok(unpins.some((row) => row.to === '-1002'), '/pin off chỉ bỏ ghim đúng nhóm đó');
