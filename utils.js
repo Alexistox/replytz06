@@ -1206,6 +1206,73 @@ class Utils {
     return Number(rule.counter) || 0;
   }
 
+  /** Mili giây còn lại tới 0h giờ Việt Nam. */
+  static msUntilNextVnMidnight(now = Date.now()) {
+    const vn = Number(now) + 7 * 3600 * 1000;
+    const day = 24 * 3600 * 1000;
+    const next = (Math.floor(vn / day) + 1) * day;
+    return Math.max(0, next - vn);
+  }
+
+  static samePicGroup(left, right) {
+    if (left == null || right == null) return false;
+    const ids = new Set(Utils.getAlternateGroupIds(left).map(String));
+    return Utils.getAlternateGroupIds(right).some((id) => ids.has(String(id)));
+  }
+
+  /** Nhóm đã /pin on, khớp cả id dạng -100…. */
+  static isPicFwdPinGroupEnabled(settings, groupId) {
+    const list = settings && settings.picFwdPinGroups;
+    if (!Array.isArray(list) || groupId == null) return false;
+    return list.some((gid) => Utils.samePicGroup(gid, groupId));
+  }
+
+  /**
+   * Tổng #N trong ngày: gửi đi và nhận về của một nhóm.
+   * Pic3/Pic5: nhóm nguồn gửi, nhóm đích nhận. Pic4: nhóm nguồn gửi bill, nhóm đích nhận bill.
+   */
+  static picFwdPinCounts(settings, groupId, now = Date.now()) {
+    let sent = 0;
+    let received = 0;
+    let qrSource = false;
+    for (const key of ['pic3Settings', 'pic5Settings', 'pic4Settings']) {
+      const all = settings?.[key] || {};
+      for (const [sourceId, rules] of Object.entries(all)) {
+        if (!Array.isArray(rules)) continue;
+        for (const rule of rules) {
+          if (!rule || rule.enabled === false) continue;
+          const n = Utils.picFwdCounterToday(rule, now);
+          if (Utils.samePicGroup(sourceId, groupId)) {
+            sent += n;
+            if (key !== 'pic4Settings') qrSource = true;
+          } else if (rule.destGroupId && Utils.samePicGroup(rule.destGroupId, groupId)) {
+            received += n;
+          }
+        }
+      }
+    }
+    return { sent, received, qrSource };
+  }
+
+  /** Tin ghim: dd/mm rồi số ảnh, cùng một dòng. Nhóm gửi QR hiện ↑ trước, nhóm chỉ nhận QR hiện ↓ trước. */
+  static buildPicFwdPinText(settings, groupId, now = Date.now()) {
+    const { sent, received, qrSource } = Utils.picFwdPinCounts(settings, groupId, now);
+    const key = Utils.vnDateKey(now);
+    const day = `${key.slice(8, 10)}/${key.slice(5, 7)}`;
+    if (qrSource) return `${day} ↑#${sent}       ↓#${received}`;
+    return `${day} ↓#${received}       ↑#${sent}`;
+  }
+
+  /** Bản ghi tin ghim đã lưu cho nhóm A, khớp cả id dạng -100…. */
+  static getPicFwdPinRecord(settings, sourceGroupId) {
+    const pins = settings && settings.picFwdPins;
+    if (!pins || sourceGroupId == null) return null;
+    for (const gid of Utils.getAlternateGroupIds(sourceGroupId)) {
+      if (pins[gid] && pins[gid].messageId) return { key: gid, record: pins[gid] };
+    }
+    return null;
+  }
+
   /** Qua ngày mới (giờ VN): bỏ nhật ký tin đã gửi và danh sách số trống của ngày cũ. */
   static rollPicFwdDay(rule, now = Date.now()) {
     if (!rule) return;
@@ -2130,6 +2197,64 @@ class Utils {
   }
 
   /** QR chưa có bill, do pic3 gửi A→B, ứng với pic4 gửi B→A (nhóm ngược nhau). */
+  static picQrBatchGapMs() {
+    const n = Number(process.env.PIC_QR_BATCH_GAP_MS);
+    return Number.isFinite(n) && n > 0 ? n : 5 * 60 * 1000;
+  }
+
+  static picQrRemindDelayMs() {
+    const n = Number(process.env.PIC_QR_REMIND_MS);
+    return Number.isFinite(n) && n > 0 ? n : 4 * 60 * 1000;
+  }
+
+  /** QR đã được B trả bill và Pic4 đã khớp. */
+  static picLinkReturned(record) {
+    return Boolean(record && (record.billedAt || record.destOkAt));
+  }
+
+  /**
+   * Gom QR thành lượt: QR trước cách QR sau không quá gapMs thì cùng lượt.
+   * records cùng một rule, đã lọc nhóm B và ngày VN.
+   */
+  static groupPicQrBatches(records, gapMs = Utils.picQrBatchGapMs()) {
+    const sorted = [...(records || [])].sort(
+      (a, b) => (a.createdAt || 0) - (b.createdAt || 0) || (Number(a.seq) || 0) - (Number(b.seq) || 0)
+    );
+    const batches = [];
+    for (const rec of sorted) {
+      const last = batches[batches.length - 1];
+      const prevAt = last ? last[last.length - 1].createdAt || 0 : 0;
+      if (!last || (rec.createdAt || 0) - prevAt > gapMs) batches.push([rec]);
+      else last.push(rec);
+    }
+    return batches;
+  }
+
+  /**
+   * QR còn thiếu trong lượt đã có ít nhất một QR được trả.
+   * Bỏ qua QR đã nhắc (remindedAt) cho đến khi QR đó được trả.
+   */
+  static missingPicQrReminders(links, { ruleId, destGroupId, now = Date.now(), gapMs } = {}) {
+    if (!ruleId || !destGroupId) return [];
+    const day = Utils.vnDateKey(now);
+    const bIds = Utils.getAlternateGroupIds(destGroupId);
+    const recs = (links || []).filter(
+      (r) =>
+        r &&
+        r.ruleId === ruleId &&
+        bIds.includes(String(r.destGroupId)) &&
+        Utils.vnDateKey(r.createdAt || 0) === day
+    );
+    const missing = [];
+    for (const batch of Utils.groupPicQrBatches(recs, gapMs == null ? Utils.picQrBatchGapMs() : gapMs)) {
+      if (!batch.some((r) => Utils.picLinkReturned(r))) continue;
+      for (const r of batch) {
+        if (!Utils.picLinkReturned(r) && !r.remindedAt) missing.push(r);
+      }
+    }
+    return missing;
+  }
+
   static getLinkedPicQrRecords(links, pic4SourceGroupId, pic4DestGroupId, now = Date.now(), maxAgeMs = 72 * 3600 * 1000) {
     if (!pic4SourceGroupId || !pic4DestGroupId) return [];
     const aIds = Utils.getAlternateGroupIds(pic4DestGroupId);
