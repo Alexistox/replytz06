@@ -1240,26 +1240,10 @@ class BankTransactionUserbot {
         break;
 
       case '/okx':
-        if (!this.isOwnerOrAdmin(originalMessage)) {
-          await this.sendReply(
-            chatId,
-            messageId,
-            '❌ Chỉ admin mới có thể sử dụng lệnh này'
-          );
-          return;
-        }
         await this.handleOkxCommand(chatId, messageId);
         break;
 
       case '/binan':
-        if (!this.isOwnerOrAdmin(originalMessage)) {
-          await this.sendReply(
-            chatId,
-            messageId,
-            '❌ Chỉ admin mới có thể sử dụng lệnh này'
-          );
-          return;
-        }
         await this.handleBinanCommand(chatId, messageId);
         break;
 
@@ -1880,6 +1864,8 @@ class BankTransactionUserbot {
 /bdl - Batch copy posts theo khoảng link 👑
 /dls - Tải 1 story từ link 👑
 /bdls - Batch stories theo khoảng link 👑
+/okx - Liệt kê giá 10 thương nhân cột Mua OKX mốc 100 triệu
+/binan - Liệt kê giá 10 thương nhân cột Mua Binance mốc 100 triệu
 /help2 hoặc /help 2 - Hướng dẫn đầy đủ (admin) 👑
 
 👑 = Admin only commands
@@ -2027,14 +2013,16 @@ Chỉ một ảnh hoặc một video (không gom album). File, voice, sticker kh
 /setforward2 -987654321 global
 /setforward2 -555666777 📡
 
+**Commands - Tỷ giá P2P (mọi người):**
+/okx — Liệt kê giá 10 thương nhân cột Mua OKX mốc 100 triệu, bỏ người đầu
+/binan — Liệt kê giá 10 thương nhân cột Mua Binance mốc 100 triệu, bỏ người đầu
+
 **Commands - Tỷ giá và thẻ (👑 admin):**
 /huilv set [nhóm khách] [nhóm báo giá] [@người hoặc id] ... — Chỉ gắn hỏi thẻ. Lưu user id, lúc tag lấy username hiện tại
 /huilv on [nhóm khách] — Bật giá OKX cho riêng nhóm đó
 /huilv pause [nhóm khách] — Tắt giá OKX của riêng nhóm đó. Hỏi thẻ vẫn chạy
 /huilv off [nhóm khách] — Gỡ nhóm khách
 /huilv list — Xem cấu hình
-/okx — Liệt kê giá 10 thương nhân cột Mua OKX mốc 100 triệu, bỏ người đầu
-/binan — Liệt kê giá 10 thương nhân cột Mua Binance mốc 100 triệu, bỏ người đầu
 /bybit — Liệt kê giá 10 thương nhân cột Mua Bybit mốc 100 triệu, bỏ người đầu
 Hỏi giá (汇率, 价格, 牌价, 多少, huilv): chỉ nhóm đã /huilv on mới gửi "1" rồi reply 汇率 = hàng 5 cột Mua OKX mốc 100 triệu + 230. Nhóm chưa bật thì bot im.
 Hỏi thẻ (卡, 银行卡, 要卡, 换卡, 卡号, ka): gửi "1", nhắn nhóm báo giá và tag. Câu có số tiền thì dòng dưới tin nhóm báo giá là số đó, ví dụ 31.000.000 vnd. Câu chứa từ tín hiệu (bình thường, bt, bth, bank bth, còn, vào, đánh vào, kể cả không dấu) thì reply 可以进. Câu có không, ko, đừng, khóa hoặc đổi thì hỏi thẻ mới. Thẻ mới được tách ngân hàng, số tài khoản, tên, rồi hỏi "thẻ đã test chưa a". Có rồi, test rồi, ok, được, hoặc từ tín hiệu 可以进 (bình thường, bt, bth, bank bth, còn, vào, đánh vào) thì mới gửi caption sang nhóm khách. Chưa, không, nhầm, sai thì xin thẻ khác. Tin thẻ không kèm tỷ giá. Hết 20 phút thì hủy.
