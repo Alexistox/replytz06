@@ -408,7 +408,7 @@ const { PIC_FORWARD_KINDS, T } = new Function(
   Utils.extractTransferInfoOpenAI = origExtract;
   Utils.classifyAndExtractVnBillOpenAI = origClassifyBill;
   Utils.log = origLog;
-  Utils.saveSettings = origSave;
+  Utils.saveSettings = () => true;
   {
   const info = { amount: 20000, account: '1234567890068', name: 'TRINH THI NHAT NU', bank: 'MBBANK' };
   const bill = { amount: 20000, account: '0068', name: 'TRINH THI NHAT NU', bank: 'MBBANK' };
