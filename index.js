@@ -1950,7 +1950,7 @@ Ví dụ: /pic3 on -1001111111111 -1002222222222 123456789,@user Ghi chú thêm
 
 **Commands - Pic4 (bill chuyển khoản VND nhóm A → nhóm B, 👑 admin):**
 Giống hệt /pic3 (on, add, del, list, off, seq) nhưng AI xác nhận ảnh là bill chuyển khoản VND mới gửi sang B. Số thứ tự #N tính riêng.
-**Liên kết Pic3/Pic5 ↔ Pic4:** nếu pic4 có nhóm ngược với một pic3 hoặc pic5 (A→B, pic4 B→A), khi bill từ B gửi về A bot khớp QR chưa có bill rồi **reply vào QR gốc ở nhóm A**, đồng thời thả OK lên tin QR #N và ảnh bill ở nhóm B. QR gửi sang B cách nhau không quá 5 phút là một lượt. Nếu lượt đã có QR được trả mà vẫn thiếu QR, sau 6 phút kể từ tin mới nhất ở nhóm B bot reply #N vẫn chưa chuyển a vào từng QR còn thiếu. Dữ liệu QR lưu 72 giờ trong file pic-links.json.
+**Liên kết Pic3/Pic5 ↔ Pic4:** nếu pic4 có nhóm ngược với một pic3 hoặc pic5 (A→B, pic4 B→A), khi bill từ B gửi về A bot khớp QR chưa có bill rồi **reply vào QR gốc ở nhóm A**, đồng thời thả OK lên tin QR #N và ảnh bill ở nhóm B. QR gửi sang B cách nhau không quá 5 phút là một lượt. Nếu lượt đã có QR được trả mà vẫn thiếu QR, sau 4 phút kể từ tin mới nhất ở nhóm B bot reply #N vẫn chưa chuyển a vào từng QR còn thiếu. Dữ liệu QR lưu 72 giờ trong file pic-links.json.
 Ví dụ: /pic4 on -1001111111111 -1002222222222 123456789,@user Ghi chú thêm
 
 **Commands - Pic5 (tạo VietQR có số tiền, nhóm A → nhóm B, 👑 admin):**

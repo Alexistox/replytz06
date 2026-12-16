@@ -2137,7 +2137,7 @@ class Utils {
 
   static picQrRemindDelayMs() {
     const n = Number(process.env.PIC_QR_REMIND_MS);
-    return Number.isFinite(n) && n > 0 ? n : 6 * 60 * 1000;
+    return Number.isFinite(n) && n > 0 ? n : 4 * 60 * 1000;
   }
 
   /** QR đã được B trả bill và Pic4 đã khớp. */
