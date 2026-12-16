@@ -1203,6 +1203,21 @@ class Utils {
     return Utils.picFwdCounterToday(rule, now) + 1;
   }
 
+  /**
+   * Đặt số #N tiếp theo: tin sau lệnh nhận `next`, rồi next+1.
+   * Xoá freeSeqs và sent để số trống cũ không chen lại.
+   */
+  static setPicFwdNextSeq(rule, next, now = Date.now()) {
+    if (!rule) return false;
+    const n = Number(next);
+    if (!Number.isInteger(n) || n < 1) return false;
+    rule.counter = n - 1;
+    rule.counterDate = Utils.vnDateKey(now);
+    delete rule.freeSeqs;
+    delete rule.sent;
+    return true;
+  }
+
   static commitPicFwdSeq(rule, seq, now = Date.now()) {
     Utils.rollPicFwdDay(rule, now);
     if (Array.isArray(rule.freeSeqs) && rule.freeSeqs.includes(seq)) {
