@@ -1254,11 +1254,13 @@ class Utils {
     return { sent, received, qrSource };
   }
 
-  /** Tin ghim: nhóm gửi QR hiện ↑ trước, nhóm chỉ nhận QR hiện ↓ trước. Hai số cùng một dòng. */
+  /** Tin ghim: dd/mm rồi số ảnh, cùng một dòng. Nhóm gửi QR hiện ↑ trước, nhóm chỉ nhận QR hiện ↓ trước. */
   static buildPicFwdPinText(settings, groupId, now = Date.now()) {
     const { sent, received, qrSource } = Utils.picFwdPinCounts(settings, groupId, now);
-    if (qrSource) return `↑#${sent}       ↓#${received}`;
-    return `↓#${received}       ↑#${sent}`;
+    const key = Utils.vnDateKey(now);
+    const day = `${key.slice(8, 10)}/${key.slice(5, 7)}`;
+    if (qrSource) return `${day} ↑#${sent}       ↓#${received}`;
+    return `${day} ↓#${received}       ↑#${sent}`;
   }
 
   /** Bản ghi tin ghim đã lưu cho nhóm A, khớp cả id dạng -100…. */
