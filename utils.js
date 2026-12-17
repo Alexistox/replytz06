@@ -829,18 +829,25 @@ class Utils {
     return { success: false, message: 'Không tìm thấy rule forward2 này!' };
   }
 
-  // Tìm forward2 rule phù hợp (forward từ bất kỳ nhóm nào)
+  // Tìm forward2 rule phù hợp; cùng trigger thì rule tạo sau được ưu tiên
   static findForward2Rule(settings, trigger) {
     if (!settings.forward2Rules) {
       return null;
     }
 
     const normalizedTrigger = Utils.normalizeTrigger(trigger);
+    let latest = null;
 
-    return settings.forward2Rules.find(rule => 
-      rule.trigger === normalizedTrigger && 
-      rule.status === "active"
-    );
+    for (const rule of settings.forward2Rules) {
+      if (rule.trigger !== normalizedTrigger || rule.status !== "active") {
+        continue;
+      }
+      if (!latest || (rule.createdTime || '') >= (latest.createdTime || '')) {
+        latest = rule;
+      }
+    }
+
+    return latest;
   }
 
   // Lấy tất cả active forward2 rules
