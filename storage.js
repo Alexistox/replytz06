@@ -25,7 +25,7 @@ function hashOf(value) {
   return crypto.createHash('sha1').update(JSON.stringify(value)).digest('hex');
 }
 
-// settings.json -> mỗi khóa cấp 1 (groupSettings, pic3Settings, rateDesk...) là một document {_id, value}
+// settings.json -> mỗi khóa cấp 1 (groupSettings, pic3Settings...) là một document {_id, value}
 function settingsToEntries(obj) {
   return Object.keys(obj || {}).map((k) => ({ _id: k, value: obj[k] === undefined ? null : obj[k] }));
 }

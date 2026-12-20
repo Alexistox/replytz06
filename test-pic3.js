@@ -215,7 +215,7 @@ for (const [rec, expect] of [
 const config = require('./config');
 const src = fs.readFileSync(require.resolve('./index.js'), 'utf8');
 const kindsSrc = src.slice(src.indexOf('const PIC_FORWARD_KINDS'), src.indexOf('class BankTransactionUserbot'));
-const bodySrc = src.slice(src.indexOf('  picKind(kindKey)'), src.indexOf('  rateChatId(message)'));
+const bodySrc = src.slice(src.indexOf('  picKind(kindKey)'), src.indexOf('  async handleOkxCommand(chatId, messageId)'));
 const Api = { messages: { SendReaction: function (a) { Object.assign(this, a); } }, ReactionEmoji: function (a) { Object.assign(this, a); } };
 const { PIC_FORWARD_KINDS, T } = new Function(
   'Utils', 'config', 'Api', 'Buffer', 'require',
