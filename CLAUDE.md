@@ -1,4 +1,4 @@
-# Userbot — Claude Code pilot
+# Userbot — Cursor trên VPS
 
 Bạn đang ở repo userbot Telegram trên VPS.
 
@@ -11,12 +11,8 @@ node control-cli.js status
 node control-cli.js chats
 node control-cli.js messages <chatId> 20
 node control-cli.js send <chatId> nội dung
-node control-cli.js ai-on <chatId>
-node control-cli.js ai-off <chatId>
 ```
 
 Control API chỉ listen localhost (có `CONTROL_API_TOKEN` trong `.env`). `control-cli.js` đã đọc token giúp bạn.
 
-## Telegram pilot
-
-Admin nhắn `/cc on` hoặc `/cc …` trên Telegram; stdout của bạn được gửi lại cho họ. Chỉ hành động khi họ yêu cầu rõ.
+Chỉ hành động khi admin yêu cầu rõ.

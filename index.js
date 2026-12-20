@@ -9,7 +9,6 @@ const config = require('./config');
 const Utils = require('./utils');
 const Storage = require('./storage');
 const Ai = require('./ai');
-const ClaudeCode = require('./claude-code');
 const { WfRunner } = require('./workflow-wf1');
 const { Wf2BdsdRunner } = require('./workflow-wf2');
 const { Wf4Runner, looksLikeWf4List } = require('./workflow-wf4');
@@ -82,10 +81,6 @@ class BankTransactionUserbot {
     this.aiHistory = new Ai.ChatHistoryStore(config.aiMaxHistory || 12);
     this.controlServer = null;
     this.aiBusyChats = new Set();
-    this.claudeCodeBusy = false;
-    this.claudeCodeBusyChats = new Set();
-    /** chatId → timestamp: bỏ qua tin outgoing (echo reply của bot) sau khi /cc trả lời */
-    this.claudeCodeSuppressOutUntil = new Map();
     this.wf1 = new WfRunner(this, { id: 'wf1', label: 'WF1', keepSeconds: false });
     this.wf2 = new Wf2BdsdRunner(this);
     this.wf3 = new WfRunner(this, { id: 'wf3', label: 'WF3', keepSeconds: true });
@@ -99,17 +94,15 @@ class BankTransactionUserbot {
     this.migrateMirrorTriggers();
     this.migrateRateDesk();
     this.migrateCopyPolicy();
+    this.migrateRemoveTelegramAiAndCc();
     
     Utils.log('🤖 Bank Transaction Userbot khởi tạo');
     Utils.log(`📊 Chế độ: Reply theo từng nhóm`);
     const aiInfo = Ai.describeAiSetup(this.settings);
     Utils.log(
-      `🧠 AI: ${aiInfo.label}/${aiInfo.model} (${aiInfo.configured ? 'có key' : 'chưa key'}) — auto-reply mặc định TẮT, bật bằng /ai on`
+      `🧠 AI: ${aiInfo.label}/${aiInfo.model} (${aiInfo.configured ? 'có key' : 'chưa key'}) — vision Pic và Control API`
     );
-    const cc = ClaudeCode.describeSetup();
-    Utils.log(
-      `🦞 Claude Code pilot: ${cc.enabled ? 'bật' : 'tắt'} — binary ${cc.binaryOk ? cc.bin : 'chưa thấy'}; /cc|/wf* theo admin Telegram của đúng nhóm (không dùng admin bot cục bộ)`
-    );
+    Utils.log('🦞 /wf* theo admin Telegram của đúng nhóm (không dùng admin bot cục bộ)');
   }
 
   // Migrate từ format cũ (global replyEnabled) sang format mới (group-specific)
@@ -187,6 +180,29 @@ class BankTransactionUserbot {
       Utils.saveSettings(this.settings);
     }
     Utils.setCopyPolicyEnabled(this.settings.copyPolicyEnabled);
+  }
+
+  /** Tắt AI chat / Claude Code pilot còn sót trong settings sau khi gỡ /ai và /cc. */
+  migrateRemoveTelegramAiAndCc() {
+    const gs = this.settings.groupSettings;
+    if (!gs || typeof gs !== 'object') return;
+    let changed = false;
+    for (const id of Object.keys(gs)) {
+      const g = gs[id];
+      if (!g || typeof g !== 'object') continue;
+      if (g.aiEnabled === true || g.claudeCodePilot === true || g.aiPrompt) {
+        const next = { ...g };
+        delete next.aiEnabled;
+        delete next.aiPrompt;
+        delete next.claudeCodePilot;
+        gs[id] = next;
+        changed = true;
+      }
+    }
+    if (changed) {
+      Utils.saveSettings(this.settings);
+      Utils.log('✅ Đã tắt AI chat và Claude Code pilot còn sót trong settings');
+    }
   }
 
   migrateRateDesk() {
@@ -609,38 +625,34 @@ class BankTransactionUserbot {
 
       // WF4 / WF2: list /bdsd — route theo session (mutex, tránh cướp tin)
       if (await this.isWfCcAllowed(message, chatId)) {
-        const chatKeyList = String(chatId);
-        const suppressUntilList = this.claudeCodeSuppressOutUntil.get(chatKeyList) || 0;
-        if (!(message.out && Date.now() < suppressUntilList)) {
-          // /wf1 + list Cộng/Trừ + SĐT: thuộc WF1 (logic pha B) — không để WF2/WF4 hearing cướp
-          const wf1ListExclusive = isWf1AnnotatedRepairMessage(messageText);
-          if (!wf1ListExclusive) {
-            if (
-              this.wf4.isAwaitingList(chatId) ||
-              (this.wf4.isActive(chatId) && looksLikeWf4List(messageText)) ||
-              (this.wf4.isAwaitingUserInput(chatId) && looksLikeWf4List(messageText))
-            ) {
-              this.processedMessages.set(messageKey, currentTime);
-              const handledWf4 = await this.wf4.handleIncomingList(
-                chatId,
-                messageText,
-                messageId
-              );
-              if (handledWf4) return;
-            }
-            // WF2 chỉ nghe list ở đúng chat đã /wf2 on (không nhận list thuần từ nhóm khác)
-            if (
-              !this.wf4.isActive(chatId) &&
-              (this.wf2.isAwaitingUserInput(chatId) || this.wf2.isBusy(chatId))
-            ) {
-              this.processedMessages.set(messageKey, currentTime);
-              const handledWf2 = await this.wf2.handleIncomingList(
-                chatId,
-                messageText,
-                messageId
-              );
-              if (handledWf2) return;
-            }
+        // /wf1 + list Cộng/Trừ + SĐT: thuộc WF1 (logic pha B) — không để WF2/WF4 hearing cướp
+        const wf1ListExclusive = isWf1AnnotatedRepairMessage(messageText);
+        if (!wf1ListExclusive) {
+          if (
+            this.wf4.isAwaitingList(chatId) ||
+            (this.wf4.isActive(chatId) && looksLikeWf4List(messageText)) ||
+            (this.wf4.isAwaitingUserInput(chatId) && looksLikeWf4List(messageText))
+          ) {
+            this.processedMessages.set(messageKey, currentTime);
+            const handledWf4 = await this.wf4.handleIncomingList(
+              chatId,
+              messageText,
+              messageId
+            );
+            if (handledWf4) return;
+          }
+          // WF2 chỉ nghe list ở đúng chat đã /wf2 on (không nhận list thuần từ nhóm khác)
+          if (
+            !this.wf4.isActive(chatId) &&
+            (this.wf2.isAwaitingUserInput(chatId) || this.wf2.isBusy(chatId))
+          ) {
+            this.processedMessages.set(messageKey, currentTime);
+            const handledWf2 = await this.wf2.handleIncomingList(
+              chatId,
+              messageText,
+              messageId
+            );
+            if (handledWf2) return;
           }
         }
       }
@@ -721,54 +733,23 @@ class BankTransactionUserbot {
         !String(messageText).startsWith('/') &&
         (await this.isWfCcAllowed(message, chatId))
       ) {
-        const chatKeyWf = String(chatId);
-        const suppressUntilWf = this.claudeCodeSuppressOutUntil.get(chatKeyWf) || 0;
-        if (!(message.out && Date.now() < suppressUntilWf)) {
-          for (const runner of [this.wf1, this.wf3, this.wf4]) {
-            if (!runner.isAwaitingUserInput(chatId)) continue;
-            // WF4 await_list xử lý ở block list phía trên
-            if (runner === this.wf4 && this.wf4.isAwaitingList(chatId)) continue;
-            this.processedMessages.set(messageKey, currentTime);
-            const handled = await runner.handleUserAccountPick(
-              chatId,
-              messageText,
-              messageId
-            );
-            if (handled) return;
-          }
-        }
-      }
-
-      // Claude Code pilot (/cc on): nhận tin thường, cả Saved Messages (outgoing).
-      // Không cần gõ /cc mỗi lần. Bỏ qua echo reply của chính bot.
-      if (
-        groupSettings.claudeCodePilot === true &&
-        messageText.trim() &&
-        !String(messageText).startsWith('/') &&
-        (await this.isWfCcAllowed(message, chatId))
-      ) {
-        const chatKey = String(chatId);
-        const suppressUntil = this.claudeCodeSuppressOutUntil.get(chatKey) || 0;
-        const busy =
-          this.claudeCodeBusy || this.claudeCodeBusyChats.has(chatKey);
-        if (message.out && (busy || Date.now() < suppressUntil)) {
-          // echo từ sendReply / đang xử lý — không gọi Claude lại
-        } else {
+        for (const runner of [this.wf1, this.wf3, this.wf4]) {
+          if (!runner.isAwaitingUserInput(chatId)) continue;
+          // WF4 await_list xử lý ở block list phía trên
+          if (runner === this.wf4 && this.wf4.isAwaitingList(chatId)) continue;
           this.processedMessages.set(messageKey, currentTime);
-          await this.handleClaudeCodePilotMessage(message, messageText);
-          return;
+          const handled = await runner.handleUserAccountPick(
+            chatId,
+            messageText,
+            messageId
+          );
+          if (handled) return;
         }
       }
 
       // Skip tin outgoing (trừ giao dịch ở trên)
       if (message.out) {
         return;
-      }
-
-      // AI auto-reply theo chat (mặc định TẮT — /ai on)
-      if (groupSettings.aiEnabled === true && messageText.trim()) {
-        this.processedMessages.set(messageKey, currentTime);
-        await this.handleAiChatMessage(message, messageText, groupSettings);
       }
 
     } finally {
@@ -1320,51 +1301,6 @@ class BankTransactionUserbot {
         }
         await this.handleZCommand(chatId, messageId, originalMessage);
         break;
-      case '/ai':
-        if (!this.isOwnerOrAdmin(originalMessage)) {
-          await this.sendReply(
-            chatId,
-            messageId,
-            '❌ Chỉ admin mới có thể sử dụng lệnh này'
-          );
-          return;
-        }
-        await this.handleAiCommand(args, chatId, messageId);
-        break;
-
-      case '/aion':
-        if (!this.isOwnerOrAdmin(originalMessage)) {
-          await this.sendReply(
-            chatId,
-            messageId,
-            '❌ Chỉ admin mới có thể sử dụng lệnh này'
-          );
-          return;
-        }
-        await this.handleAiCommand(['on'], chatId, messageId);
-        break;
-
-      case '/aioff':
-        if (!this.isOwnerOrAdmin(originalMessage)) {
-          await this.sendReply(
-            chatId,
-            messageId,
-            '❌ Chỉ admin mới có thể sử dụng lệnh này'
-          );
-          return;
-        }
-        await this.handleAiCommand(['off'], chatId, messageId);
-        break;
-
-      case '/cc':
-      case '/claude':
-      case '/claudecode':
-        if (await this.denyIfNotWfCcAllowed(originalMessage, chatId, messageId, 'Claude Code pilot')) {
-          return;
-        }
-        await this.handleClaudeCodeCommand(args, chatId, messageId);
-        break;
-
       case '/wfbot':
       case '/wf1bot':
         if (await this.denyIfNotWfCcAllowed(originalMessage, chatId, messageId, 'WF1')) {
@@ -1784,19 +1720,10 @@ class BankTransactionUserbot {
     const hours = Math.floor(uptime / 3600);
     const minutes = Math.floor((uptime % 3600) / 60);
     
-    const aiChatStatus = groupSettings.aiEnabled === true ? '🟢 BẬT' : '🔴 TẮT';
-    const aiSetup = Ai.describeAiSetup(this.settings);
-    const aiKeyStatus = aiSetup.configured ? '🟢 có key' : '🔴 chưa key';
-
     // Đếm số group đã bật reply
     const groupReplyCount = this.settings.groupSettings ?
       Object.values(this.settings.groupSettings).filter((g) => g.replyEnabled).length : 0;
     const groupReplyStatus = groupReplyCount > 0 ? `🟢 ${groupReplyCount} groups` : '🔴 TẮT';
-    const aiEnabledCount = this.settings.groupSettings
-      ? Object.values(this.settings.groupSettings).filter((g) => g.aiEnabled === true).length
-      : 0;
-    const aiGlobalStatus =
-      aiEnabledCount > 0 ? `🟢 ${aiEnabledCount} chats` : '🔴 TẮT hết';
     // Đếm số pic2 rules (tất cả nhóm)
     const pic2RuleCount = Utils.countPic2Rules(this.settings);
     const pic2Status = pic2RuleCount > 0 ? `🟢 ${pic2RuleCount} rules` : '🔴 TẮT';
@@ -1823,9 +1750,6 @@ class BankTransactionUserbot {
 
 🤖 Bot: Đang hoạt động
 ⚙️ Reply giao dịch (nhóm này): ${status}
-🧠 AI chat (nhóm này): ${aiChatStatus}
-🧠 AI provider: ${aiSetup.label}/${aiSetup.model} (${aiKeyStatus})
-🧠 AI đã bật: ${aiGlobalStatus}
 🔢 Máy tính /cal (toàn bot): ${calGlobal}
 🌐 Reply giao dịch (tổng): ${groupReplyStatus}
 💬 Tin nhắn reply: "${this.settings.replyMessage}"
@@ -1840,8 +1764,6 @@ class BankTransactionUserbot {
 📝 Commands:
 /1 on - Bật reply giao dịch cộng (+) bằng "1" (trừ/− không reply)
 /1 off - Tắt reply cho nhóm này
-/ai on|off - Bật/tắt AI chat cho nhóm này (mặc định tắt) 👑
-/ai provider openai|claude|grok - Đổi model provider 👑
 /cal on - Bật máy tính toàn bot, mọi người gõ biểu thức (admin) 👑
 /cal on admin - Bật máy tính, chỉ admin gõ biểu thức (admin) 👑
 /cal onp - Bật máy tính, chỉ trong chat cá nhân với userbot (admin) 👑
@@ -1884,26 +1806,10 @@ class BankTransactionUserbot {
 1. Tự động phát hiện tin nhắn giao dịch ngân hàng và reply bằng số "1"
 2. Tự động reply hình ảnh từ user cụ thể trong group cụ thể
 3. Chuyển tiếp tự động tin nhắn (text, ảnh, video, file, albums) với emoji/text triggers
-4. AI chat theo từng nhóm/DM (Claude/Grok/OpenAI) — **mặc định TẮT**, bật bằng \`/ai on\`
-5. Claude Code pilot (iPhone Telegram → Claude Code trên VPS cầm bot) — \`/cc on\` 👑
-6. WF1 — sửa TG không giây · WF3 — sửa TG có giây · WF2 — gửi list \`/bdsd\` 👑
-5. Control API localhost để Cursor/Claude/Grok điều khiển gửi tin, đọc chat, bật AI
+4. WF1 — sửa TG không giây · WF3 — sửa TG có giây · WF2 — gửi list \`/bdsd\` 👑
+5. Control API localhost để Cursor/Claude/Grok điều khiển gửi tin, đọc chat
 
-**Commands - AI chat (👑 admin, theo từng chat — mặc định TẮT):**
-/ai — Xem trạng thái AI của chat này + provider
-/ai on — Bật AI auto-reply cho **chat đang gõ**
-/ai off — Tắt AI auto-reply cho chat này
-/ai on [chatId] — Bật AI cho chat khác
-/ai off [chatId] — Tắt AI cho chat khác
-/ai prompt [nội dung] — Đặt system prompt riêng cho chat này
-/ai prompt clear — Xóa prompt riêng (dùng prompt global)
-/ai clear — Xóa lịch sử hội thoại AI trong RAM của chat này
-/ai provider openai|claude|grok — Đổi provider (cần key trong .env)
-/ai model [tên-model] — Đổi model runtime
-/aion — tương đương /ai on
-/aioff — tương đương /ai off
-Cần API key: OPENAI_API_KEY / ANTHROPIC_API_KEY / XAI_API_KEY tùy provider.
-Control API (ý 2): đặt CONTROL_API_TOKEN → HTTP \`127.0.0.1:3847\` (Bearer token). Agent trên cùng VPS curl để gửi tin / bật AI / đọc lịch sử.
+Control API (ý 2): đặt CONTROL_API_TOKEN → HTTP \`127.0.0.1:3848\` (Bearer token). Agent trên cùng VPS curl để gửi tin / đọc lịch sử.
 
 **Commands - Máy tính (/cal, 👑 chỉ admin bật/tắt — toàn bot):**
 /cal on - Bật: **mọi nhóm/kênh** — **mọi người** gửi biểu thức; bot trả **chỉ kết quả** (quote tin gốc)
@@ -2035,8 +1941,6 @@ Hỏi thẻ (卡, 银行卡, 要卡, 换卡, 卡号, ka): gửi "1", nhắn nhó
 /adremove user_id - Xóa admin
 
 **Commands - Khác:**
-/ai - AI chat theo chat (👑 /ai on|off|prompt|provider — mặc định tắt; xem mục AI phía trên)
-/cc - Claude Code pilot (admin Telegram nhóm này — không dùng admin bot cục bộ)
 /wf1bot|/wfbot - Đặt bot WF1 (admin nhóm)
 /wf1 - WF1 sửa TG không giây (admin nhóm)
 /wf1 + list Cộng/Trừ + /bdsd (có SĐT) - pha B WF4 (logic WF1+/bdsd; không bị WF2/WF4 hearing)
@@ -3661,7 +3565,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
   }
 
   /**
-   * Quyền lệnh /wf* và /cc: theo đúng chat đang gõ lệnh.
+   * Quyền lệnh /wf*: theo đúng chat đang gõ lệnh.
    * - Không dùng adminUsers / PERMANENT_ADMIN (quyền cục bộ bot).
    * - Nhóm/kênh: chỉ admin hoặc chủ nhóm Telegram.
    * - DM: người đang chat với userbot (tin outgoing/self luôn OK).
@@ -7871,308 +7775,6 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       this.aiHistory.clear(groupId);
     }
     return this.getAiChatState(groupId);
-  }
-
-  async handleAiCommand(args, chatId, messageId) {
-    const setup = Ai.describeAiSetup(this.settings);
-
-    if (!args.length) {
-      const state = this.getAiChatState(chatId);
-      await this.sendReply(
-        chatId,
-        messageId,
-        [
-          `🧠 AI chat (chat này): ${state.enabled ? '🟢 BẬT' : '🔴 TẮT'}`,
-          `Provider: ${setup.label}/${setup.model} (${setup.configured ? 'có key' : 'chưa key'})`,
-          state.prompt ? `Prompt riêng: có (${state.prompt.length} ký tự)` : 'Prompt riêng: không',
-          '',
-          'Dùng: /ai on | /ai off | /ai prompt ... | /ai provider openai|claude|grok',
-          'Mặc định TẮT — chỉ chat đã /ai on mới được AI trả lời.',
-        ].join('\n')
-      );
-      return;
-    }
-
-    const action = String(args[0] || '').toLowerCase();
-
-    if (action === 'on' || action === 'off') {
-      let targetChat = String(chatId);
-      if (args[1] && /^-?\d+$/.test(String(args[1]))) {
-        targetChat = String(args[1]);
-      }
-      if (action === 'on' && !setup.configured) {
-        await this.sendReply(
-          chatId,
-          messageId,
-          `❌ Chưa có API key cho ${setup.label}. Đặt key trong .env rồi restart bot.`
-        );
-        return;
-      }
-      const state = this.setAiChatState(targetChat, { enabled: action === 'on' });
-      const same = targetChat === String(chatId);
-      await this.sendReply(
-        chatId,
-        messageId,
-        action === 'on'
-          ? `✅ Đã BẬT AI chat cho ${same ? 'chat này' : `\`${targetChat}\``}`
-          : `❌ Đã TẮT AI chat cho ${same ? 'chat này' : `\`${targetChat}\``}`
-      );
-      Utils.log(`🧠 /ai ${action} chat ${targetChat} → enabled=${state.enabled}`);
-      return;
-    }
-
-    if (action === 'prompt') {
-      const rest = args.slice(1).join(' ').trim();
-      if (!rest) {
-        const state = this.getAiChatState(chatId);
-        await this.sendReply(
-          chatId,
-          messageId,
-          state.prompt
-            ? `🧠 Prompt chat này:\n${state.prompt}`
-            : '🧠 Chưa có prompt riêng. Dùng: /ai prompt [nội dung] hoặc /ai prompt clear'
-        );
-        return;
-      }
-      if (rest.toLowerCase() === 'clear' || rest.toLowerCase() === 'off') {
-        this.setAiChatState(chatId, { prompt: null });
-        await this.sendReply(chatId, messageId, '✅ Đã xóa prompt riêng của chat này');
-        return;
-      }
-      this.setAiChatState(chatId, { prompt: rest });
-      await this.sendReply(chatId, messageId, '✅ Đã lưu prompt riêng cho chat này');
-      return;
-    }
-
-    if (action === 'clear' || action === 'reset') {
-      this.aiHistory.clear(chatId);
-      await this.sendReply(chatId, messageId, '✅ Đã xóa lịch sử hội thoại AI (RAM) của chat này');
-      return;
-    }
-
-    if (action === 'provider') {
-      const provider = Ai.normalizeProvider(args[1]);
-      if (!provider) {
-        await this.sendReply(
-          chatId,
-          messageId,
-          '❗ Dùng: /ai provider openai | claude | grok'
-        );
-        return;
-      }
-      this.settings.aiProvider = provider;
-      Utils.saveSettings(this.settings);
-      const next = Ai.describeAiSetup(this.settings);
-      await this.sendReply(
-        chatId,
-        messageId,
-        `✅ Provider → ${next.label}/${next.model} (${next.configured ? 'có key' : '⚠️ chưa key'})`
-      );
-      return;
-    }
-
-    if (action === 'model') {
-      const model = args.slice(1).join(' ').trim();
-      if (!model) {
-        await this.sendReply(chatId, messageId, '❗ Dùng: /ai model [tên-model]');
-        return;
-      }
-      if (model.toLowerCase() === 'clear' || model.toLowerCase() === 'default') {
-        this.settings.aiModel = null;
-      } else {
-        this.settings.aiModel = model;
-      }
-      Utils.saveSettings(this.settings);
-      const next = Ai.describeAiSetup(this.settings);
-      await this.sendReply(chatId, messageId, `✅ Model → ${next.model}`);
-      return;
-    }
-
-    await this.sendReply(
-      chatId,
-      messageId,
-      '❗ /ai | /ai on|off [chatId] | /ai prompt ... | /ai clear | /ai provider ... | /ai model ...'
-    );
-  }
-
-  getClaudeCodePilotState(chatId) {
-    const gs = this.getGroupSettings(chatId);
-    const setup = ClaudeCode.describeSetup();
-    return {
-      enabled: gs.claudeCodePilot === true,
-      setup,
-    };
-  }
-
-  setClaudeCodePilot(chatId, enabled) {
-    const groupId = String(chatId);
-    if (!this.settings.groupSettings) this.settings.groupSettings = {};
-    const current = this.settings.groupSettings[groupId] || { replyEnabled: false };
-    const next = { ...current, claudeCodePilot: enabled === true };
-    if (!enabled) delete next.claudeCodePilot;
-    this.settings.groupSettings[groupId] = next;
-    Utils.saveSettings(this.settings);
-    return this.getClaudeCodePilotState(groupId);
-  }
-
-  async handleClaudeCodeCommand(args, chatId, messageId) {
-    const setup = ClaudeCode.describeSetup();
-    const state = this.getClaudeCodePilotState(chatId);
-
-    if (!args.length) {
-      await this.sendReply(
-        chatId,
-        messageId,
-        [
-          `🦞 Claude Code pilot (chat này): ${state.enabled ? '🟢 BẬT' : '🔴 TẮT'}`,
-          `Binary: ${setup.binaryOk ? setup.bin : '⚠️ chưa tìm thấy claude'}`,
-          `Timeout: ${Math.round(setup.timeoutMs / 1000)}s`,
-          '',
-          'Trên iPhone: nhắn Telegram với userbot này (DM admin).',
-          '/cc on — bật: tin tiếp theo chỉ cần nhắn thường (không cần /cc)',
-          '/cc off — tắt',
-          '/cc <yêu cầu> — hỏi một lần khi chưa bật mode',
-          '',
-          'App Claude trên iPhone không gắn trực tiếp session VPS — dùng Telegram.',
-          'VPS cần: claude auth login (một lần).',
-        ].join('\n')
-      );
-      return;
-    }
-
-    const action = String(args[0] || '').toLowerCase();
-    if (action === 'on' || action === 'off') {
-      if (action === 'on' && !setup.enabled) {
-        await this.sendReply(chatId, messageId, '❌ Claude Code pilot bị tắt (CLAUDE_CODE_ENABLED=0)');
-        return;
-      }
-      this.setClaudeCodePilot(chatId, action === 'on');
-      await this.sendReply(
-        chatId,
-        messageId,
-        action === 'on'
-          ? '✅ Đã BẬT Claude Code pilot cho chat này.\nTừ giờ chỉ cần nhắn bình thường — không cần /cc.\nGõ /cc off để tắt.'
-          : '❌ Đã TẮT Claude Code pilot cho chat này.\nTin thường không còn gửi tới Claude Code.'
-      );
-      Utils.log(`🦞 /cc ${action} chat ${chatId}`);
-      return;
-    }
-
-    if (action === 'status') {
-      await this.handleClaudeCodeCommand([], chatId, messageId);
-      return;
-    }
-
-    const prompt = args.join(' ').trim();
-    await this.runClaudeCodeAndReply(chatId, messageId, prompt, { continueSession: true });
-  }
-
-  async handleClaudeCodePilotMessage(message, messageText) {
-    const chatId = message.chatId;
-    const messageId = message.id;
-    await this.runClaudeCodeAndReply(chatId, messageId, messageText, {
-      continueSession: true,
-    });
-  }
-
-  async runClaudeCodeAndReply(chatId, messageId, prompt, { continueSession = true } = {}) {
-    const chatKey = String(chatId);
-    if (this.claudeCodeBusy || this.claudeCodeBusyChats.has(chatKey)) {
-      await this.sendReply(
-        chatId,
-        messageId,
-        '⏳ Claude Code đang xử lý tin trước — gửi lại sau.'
-      );
-      return;
-    }
-
-    this.claudeCodeBusy = true;
-    this.claudeCodeBusyChats.add(chatKey);
-    try {
-      await this.sendReply(chatId, messageId, '🦞 Đang nhờ Claude Code trên VPS…');
-      const result = await ClaudeCode.runPrompt({
-        prompt,
-        cwd: process.cwd(),
-        continueSession,
-      });
-      if (result.ok && result.text) {
-        const text =
-          result.text.length > 3500
-            ? `${result.text.slice(0, 3490)}\n…(cắt)`
-            : result.text;
-        await this.sendReply(chatId, messageId, text);
-        Utils.log(`🦞 Claude Code OK chat ${chatKey} (${result.text.length} chars)`);
-        return;
-      }
-      await this.sendReply(
-        chatId,
-        messageId,
-        `❌ Claude Code: ${result.error || 'không có output'}`
-      );
-      Utils.log(`🦞 Claude Code FAIL chat ${chatKey}: ${result.error}`);
-    } catch (err) {
-      await this.sendReply(chatId, messageId, `❌ Claude Code lỗi: ${err.message}`);
-      Utils.log(`🦞 Claude Code exception: ${err.message}`);
-    } finally {
-      this.claudeCodeBusy = false;
-      this.claudeCodeBusyChats.delete(chatKey);
-      // Tránh vòng lặp: tin outgoing (Saved Messages) của chính bot bị coi là lệnh mới
-      this.claudeCodeSuppressOutUntil.set(chatKey, Date.now() + 8000);
-    }
-  }
-
-  async handleAiChatMessage(message, messageText, groupSettings) {
-    const chatId = message.chatId;
-    const chatKey = String(chatId);
-    if (this.aiBusyChats.has(chatKey)) {
-      Utils.log(`⏳ AI đang trả lời chat ${chatKey}, bỏ qua tin mới`);
-      return;
-    }
-
-    const setup = Ai.describeAiSetup(this.settings);
-    if (!setup.configured) {
-      Utils.log(`⚠️ AI bật nhưng chưa có key (${setup.label}) — chat ${chatKey}`);
-      return;
-    }
-
-    this.aiBusyChats.add(chatKey);
-    try {
-      const history = this.aiHistory.get(chatKey);
-      const system =
-        (groupSettings && groupSettings.aiPrompt) ||
-        config.aiSystemPrompt;
-
-      const replyText = await Ai.chatCompletion({
-        settings: this.settings,
-        system,
-        messages: [...history, { role: 'user', content: messageText }],
-      });
-
-      this.aiHistory.push(chatKey, 'user', messageText);
-      this.aiHistory.push(chatKey, 'assistant', replyText);
-
-      const chunks = Utils.splitTelegramMessageChunks(replyText, 4000);
-      for (let i = 0; i < chunks.length; i++) {
-        await this.client.sendMessage(chatId, {
-          message: chunks[i],
-          ...(i === 0 ? { replyTo: message.id } : {}),
-        });
-      }
-      Utils.log(`🧠 AI đã reply chat ${chatKey} (${replyText.length} ký tự)`);
-    } catch (error) {
-      Utils.log(`❌ AI reply lỗi chat ${chatKey}: ${error.message}`);
-      try {
-        await this.sendReply(
-          chatId,
-          message.id,
-          `⚠️ AI lỗi: ${error.message}`.slice(0, 500)
-        );
-      } catch (_) {
-        /* ignore */
-      }
-    } finally {
-      this.aiBusyChats.delete(chatKey);
-    }
   }
 
   async listControlChats(limit = 100) {

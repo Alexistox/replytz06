@@ -35,7 +35,7 @@ module.exports = {
   copyAllMaxCollect: parseInt(process.env.COPYALL_MAX_COLLECT || '5000', 10),
   copyAllMaxCopy: parseInt(process.env.COPYALL_MAX_COPY || '5000', 10),
 
-  // AI chat (mặc định TẮT — bật bằng /ai on)
+  // AI provider (vision Pic / Control API)
   aiProvider: process.env.AI_PROVIDER || 'openai',
   openaiApiKey: process.env.OPENAI_API_KEY || '',
   openaiModel: process.env.OPENAI_MODEL || 'gpt-4o-mini',
@@ -66,11 +66,6 @@ module.exports = {
   controlApiPort: parseInt(process.env.CONTROL_API_PORT || '3848', 10),
   controlApiToken: process.env.CONTROL_API_TOKEN || '',
 
-  // Claude Code pilot (Telegram /cc → claude CLI trên VPS → control-cli)
-  claudeCodeEnabled: process.env.CLAUDE_CODE_ENABLED !== '0',
-  claudeCodeBin: process.env.CLAUDE_CODE_BIN || '',
-  claudeCodeTimeoutMs: parseInt(process.env.CLAUDE_CODE_TIMEOUT_MS || '180000', 10),
-  claudeCodeSystemPrompt: process.env.CLAUDE_CODE_SYSTEM_PROMPT || '',
 
   /** User ID Telegram luôn có quyền admin (không thể gỡ bằng /adremove) */
   permanentAdminUserIds: envList('PERMANENT_ADMIN_USER_IDS').length
@@ -82,7 +77,7 @@ module.exports = {
     replyMessage: '1',
     calEnabled: false,
     calAdminOnly: false,
-    groupSettings: {}, // { replyEnabled, aiEnabled?, aiPrompt? }
+    groupSettings: {}, // { replyEnabled }
     aiProvider: null,
     aiModel: null,
     pic2Settings: {},
