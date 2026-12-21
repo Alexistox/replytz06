@@ -1839,7 +1839,7 @@ Giống hệt /pic3 (on, add, del, list, off, seq) nhưng AI xác nhận ảnh l
 Ví dụ: /pic4 on -1001111111111 -1002222222222 123456789,@user Ghi chú thêm
 
 **Commands - Pic5 (tạo VietQR có số tiền, nhóm A → nhóm B, 👑 admin):**
-Giống /pic3 (on, add, del, list, off, seq) nhưng bot **không forward ảnh gốc**: từ ảnh QR hoặc text STK/tên/bank/tiền (kiểu /qr on), bot tạo ảnh VietQR compact2 (có amount trên ảnh nếu có số tiền) rồi gửi sang B + #N. Vẫn ghi pic-links để pic4 khớp bill.
+Giống /pic3 (on, add, del, list, off, seq) nhưng bot **không forward ảnh gốc**: từ ảnh QR hoặc text STK/tên/bank/tiền (kiểu /qr on), bot tạo ảnh VietQR compact2 (có amount trên ảnh nếu có số tiền) rồi gửi sang B + #N. Caption sang B có thêm dòng STK và Tên nếu bot đọc được. Vẫn ghi pic-links để pic4 khớp bill.
 Đổi chế độ rule: \`/pic3 to5 [nhóm A] [ruleId|số|all]\` (pic3→pic5), \`/pic5 to3 [nhóm A] [ruleId|số|all]\` (pic5→pic3) — giữ id, allowed, #N.
 \`/pic5 noidung [nội dung]\` — ghi chú addInfo trên VietQR + hiện trên caption (toàn bot).
 \`/pic5 noidung [nhóm A] [nội dung]\` — ghi chú theo nhóm A (ưu tiên hơn toàn bot). \`off\` / trống để tắt.
@@ -5834,7 +5834,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
             : []),
           'Caption gửi sang B = caption gốc + caption riêng + số thứ tự (#N, reset về 1 lúc 0h giờ VN mỗi ngày). Gửi xong thả ❤ vào tin ở nhóm A.',
           ...(c === 'pic5'
-            ? ['Pic5: thêm dòng ghi chú noidung vào caption (cùng nội dung addInfo trên VietQR).']
+            ? ['Pic5: caption gửi sang B có thêm dòng STK và Tên nếu bot đọc được. Thêm dòng ghi chú noidung vào caption (cùng nội dung addInfo trên VietQR).']
             : []),
         ].join('\n')
       );
@@ -5897,11 +5897,17 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     return String(this.settings.pic5QrRemark || '').trim();
   }
 
-  /** Caption pic5 = caption pic3 + dòng noidung (nếu có, tránh trùng caption gốc). */
-  buildPic5FwdCaption(original, ruleCaption, seq, remark, maxLen = 1024) {
+  /** Caption pic5 = caption pic3 + STK + tên + dòng noidung (nếu có, tránh trùng caption gốc). */
+  buildPic5FwdCaption(original, ruleCaption, seq, remark, info, maxLen = 1024) {
     const note = String(remark || '').trim();
     const orig = String(original || '');
-    const parts = [ruleCaption];
+    const account = String(info?.account || info?.accountNumber || '').replace(/\s+/g, '');
+    const name = String(info?.name || info?.accountName || '').trim();
+    const origNorm = orig.toLowerCase();
+    const parts = [];
+    if (account && !orig.includes(account)) parts.push(`STK: ${account}`);
+    if (name && !origNorm.includes(name.toLowerCase())) parts.push(`Tên: ${name}`);
+    parts.push(ruleCaption);
     if (note && !orig.includes(note)) parts.push(note);
     const custom = parts
       .map((s) => String(s || '').trim())
@@ -6394,7 +6400,8 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         originalText,
         rule.caption,
         seq,
-        nextInfo.remark || this.getPic5QrRemark(chatId)
+        nextInfo.remark || this.getPic5QrRemark(chatId),
+        nextInfo
       );
       const { CustomFile } = require('telegram/client/uploads');
       const file = new CustomFile('pic5.png', built.buffer.length, '', built.buffer);
@@ -6516,7 +6523,8 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
           message.message || message.text || '',
           rule.caption,
           seq,
-          (seedInfo && seedInfo.remark) || this.getPic5QrRemark(chatId)
+          (seedInfo && seedInfo.remark) || this.getPic5QrRemark(chatId),
+          seedInfo
         )
       : Utils.buildPic3Caption(message.message || message.text || '', rule.caption, seq);
     let sentMessage = null;
@@ -6629,7 +6637,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         const built = await Utils.buildVietQrPng(seedInfo);
         if (built.ok) {
           const seq = Utils.nextPicFwdSeq(rule);
-          const caption = this.buildPic5FwdCaption(text, rule.caption, seq, seedInfo.remark);
+          const caption = this.buildPic5FwdCaption(text, rule.caption, seq, seedInfo.remark, seedInfo);
           let sentMessage = null;
           try {
             const { CustomFile } = require('telegram/client/uploads');
@@ -6883,7 +6891,8 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
           originalText,
           entry.rule.caption,
           entry.seq,
-          remark
+          remark,
+          record?.info
         );
         const base = {
           ...(record?.info || {}),
